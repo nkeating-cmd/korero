@@ -453,7 +453,9 @@ pub(crate) fn pdf_page_paragraphs(page: &str) -> Vec<String> {
         }
     }
     flush(&mut cur, &mut out);
-    // Consecutive list items read better as one block.
+    // Consecutive list items read better as one block. Some PDFs put a blank line
+    // after every wrapped line, so a "paragraph" that starts in lower case after one
+    // with no closing punctuation is the same sentence, and is joined back.
     let mut merged: Vec<String> = Vec::new();
     for p in out {
         match merged.last_mut() {
@@ -461,10 +463,32 @@ pub(crate) fn pdf_page_paragraphs(page: &str) -> Vec<String> {
                 last.push('\n');
                 last.push_str(&p);
             }
+            Some(last) if continues_sentence(last, &p) => {
+                if last.ends_with('-') && !last.ends_with(" -") {
+                    last.pop();
+                } else {
+                    last.push(' ');
+                }
+                last.push_str(&p);
+            }
             _ => merged.push(p),
         }
     }
     merged
+}
+
+/// True when `next` carries on the sentence `prev` broke off: `prev` is not a list
+/// item and does not end in closing punctuation, and `next` starts in lower case.
+fn continues_sentence(prev: &str, next: &str) -> bool {
+    if prev.starts_with("- ") || next.starts_with("- ") {
+        return false;
+    }
+    let ends_open = prev
+        .chars()
+        .last()
+        .is_some_and(|c| !matches!(c, '.' | '!' | '?' | ':' | ';' | '"' | '”' | ')' | '’'));
+    let starts_lower = next.chars().next().is_some_and(char::is_lowercase);
+    ends_open && starts_lower
 }
 
 #[cfg(test)]
@@ -526,6 +550,19 @@ mod tests {
         assert_eq!(p[0], "Quarterly review of the programme, held in Wellington. It went well.");
         assert_eq!(p[1], "- First point\n- Second point");
         assert_eq!(p[2], "Closing line.");
+    }
+
+    #[test]
+    fn pdf_wrapped_lines_split_by_blank_lines_are_joined() {
+        // What a browser-printed PDF gave on 29 Nov: a blank line after every wrapped line.
+        let page = "Field Report\n\nThe inspection was carried out on a quiet Tuesday morning. The\n\ninspection covered the yard and found the site in good order.\n\nFindings\n\nReplace the filter within a fortnight, then re-inspect at the next\n\nquarterly visit.\n\nNext co-\n\noperative step.";
+        let p = pdf_page_paragraphs(page);
+        assert_eq!(p[0], "Field Report");
+        assert_eq!(p[1], "The inspection was carried out on a quiet Tuesday morning. The inspection covered the yard and found the site in good order.");
+        assert_eq!(p[2], "Findings");
+        assert_eq!(p[3], "Replace the filter within a fortnight, then re-inspect at the next quarterly visit.");
+        assert_eq!(p[4], "Next cooperative step.");
+        assert_eq!(p.len(), 5, "{p:?}");
     }
 
     #[test]
