@@ -101,6 +101,12 @@ Running it where Playwright's pinned Chromium is not installed:
     Learning, the offer and switch-off (not the dictation itself) are also checked on the real build
     by `scripts/uat-windows/learning.mjs`, against a portable copy holding invented history rows:
     10 of 10 claims on legion-26 on 26 Nov 2026.
+11. **Voices for audio briefs (1.54) on the installed build.** Rust tests cover sentence splitting,
+    chunk packing, the unknown-word guesser, the pinned catalogue and the no-network rule; the browser check
+    covers the Models section and the disabled Render button. Nothing listens. By hand: on Speech models,
+    Text-to-speech, download *Kokoro (standard)*, press Preview with two voices, render a brief from Audio
+    briefs and from a meeting's notes, then delete the model and see Render disabled with its reason. The
+    comparison renders (`C:\dev\korero-builds\plan-1.54-tts\bakeoff\`) are for Nic's blind listening.
 
 ## Local AI (1.49): by hand on Windows
 

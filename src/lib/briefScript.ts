@@ -18,7 +18,8 @@ export const SHORTEN_PROMPT =
 export const scriptWords = (s: string): number => s.split(/\s+/).filter(Boolean).length;
 
 /** The backend's message when no voice engine is set up. */
-export const isEngineMissing = (msg: string): boolean => /voice engine not found/i.test(msg);
+export const isEngineMissing = (msg: string): boolean =>
+  /voice engine not found|no voice is set up/i.test(msg);
 
 type Post = (text: string, prompt: string) => Promise<{ status: "ok"; data: string } | { status: "error"; error: string }>;
 

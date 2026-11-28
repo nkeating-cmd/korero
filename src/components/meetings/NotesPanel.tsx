@@ -1,5 +1,5 @@
 /* eslint-disable i18next/no-literal-string */
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Copy,
   Pencil,
@@ -22,6 +22,7 @@ import { Markdown } from "../ui/Markdown";
 import { Dropdown } from "../ui/Dropdown";
 import type { MeetingsController } from "../settings/meetings/useMeetingsController";
 import { notesAreStale, notesCoverPart, wordCount } from "./model";
+import { useTtsStore, renderBlockedReason } from "@/stores/ttsStore";
 
 /**
  * Kōrero 1.42: the notes tab — the deliverable. The notes lead on a reading
@@ -29,6 +30,12 @@ import { notesAreStale, notesCoverPart, wordCount } from "./model";
  * away until you want to change them.
  */
 export const NotesPanel: React.FC<{ c: MeetingsController }> = ({ c }) => {
+  // Kōrero 1.54 (D-017): no voice, no Render - the button says why instead of failing.
+  const { status: tts, refresh: refreshTts } = useTtsStore();
+  useEffect(() => {
+    void refreshTts();
+  }, [refreshTts]);
+  const ttsBlocked = tts ? renderBlockedReason(tts) : null;
   const m = c.active;
   const [showPrompt, setShowPrompt] = useState(false);
   if (!m) return null;
@@ -133,9 +140,11 @@ export const NotesPanel: React.FC<{ c: MeetingsController }> = ({ c }) => {
               type="button"
               className="kx-btn kx-btn-ghost kx-btn-sm"
               onClick={() => void c.genAudioBrief()}
-              disabled={c.briefBusy || stale || !!c.busy}
+              disabled={c.briefBusy || stale || !!c.busy || !!ttsBlocked}
               title={
-                stale
+                ttsBlocked
+                  ? ttsBlocked
+                  : stale
                   ? "These notes predate the current trim — regenerate them before rendering audio."
                   : "A spoken summary, rendered on this computer"
               }
@@ -186,7 +195,7 @@ export const NotesPanel: React.FC<{ c: MeetingsController }> = ({ c }) => {
             <div className="kx-card p-3 flex flex-col gap-2">
               <audio controls src={c.briefUrl} className="w-full" />
               <div className="flex gap-2">
-                <a href={c.briefUrl} download="audio-brief.mp3" className="kx-btn kx-btn-quiet kx-btn-sm">
+                <a href={c.briefUrl} download={c.briefPath?.toLowerCase().endsWith(".wav") ? "audio-brief.wav" : "audio-brief.mp3"} className="kx-btn kx-btn-quiet kx-btn-sm">
                   <Download size={13} /> Download
                 </a>
                 {c.briefPath && (

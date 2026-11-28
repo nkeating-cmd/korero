@@ -1,5 +1,5 @@
 /* eslint-disable i18next/no-literal-string */
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import {
   Loader2,
   FileUp,
@@ -14,6 +14,8 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { useNav } from "@/stores/navStore";
+import { commands } from "@/bindings";
+import { useTtsStore, renderBlockedReason } from "@/stores/ttsStore";
 import {
   useAudioBriefStore,
   TEMPLATES,
@@ -64,6 +66,15 @@ export const AudioBriefSettings: React.FC = () => {
   } = useAudioBriefStore();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Kōrero 1.54 (D-017): which voice will read the script, and why Render is
+  // disabled when none can.
+  const { status: tts, refresh: refreshTts, setStatus: setTts } = useTtsStore();
+  useEffect(() => {
+    void refreshTts();
+  }, [refreshTts]);
+  const native = tts?.engine === "kokoro";
+  const blocked = renderBlockedReason(tts);
 
   // Derive the playable asset URL from the stored on-disk path, so it survives
   // tab switches (the path is the canonical value held in the store).
@@ -174,12 +185,25 @@ export const AudioBriefSettings: React.FC = () => {
             <div className="flex flex-wrap items-end gap-4">
               <div className="flex flex-col gap-1.5">
                 <label className={fieldLabel}>Voice</label>
-                <Dropdown
-                  options={SPEAKERS.map((s) => ({ value: s, label: s }))}
-                  selectedValue={speaker}
-                  onSelect={setSpeaker}
-                />
+                {native && tts ? (
+                  <Dropdown
+                    options={tts.voices.map((v) => ({ value: v.id, label: v.label }))}
+                    selectedValue={tts.voice}
+                    onSelect={(v) =>
+                      void commands.ttsSetChoice(null, null, v).then((r) => {
+                        if (r.status === "ok") setTts(r.data);
+                      })
+                    }
+                  />
+                ) : (
+                  <Dropdown
+                    options={SPEAKERS.map((s) => ({ value: s, label: s }))}
+                    selectedValue={speaker}
+                    onSelect={setSpeaker}
+                  />
+                )}
               </div>
+              {!native && (
               <div className="flex flex-col gap-1.5">
                 <label className={fieldLabel}>Style</label>
                 <Dropdown
@@ -188,6 +212,7 @@ export const AudioBriefSettings: React.FC = () => {
                   onSelect={setStyle}
                 />
               </div>
+              )}
               <div className="flex flex-col gap-1.5">
                 <label className={fieldLabel}>Pace</label>
                 <Dropdown
@@ -203,7 +228,8 @@ export const AudioBriefSettings: React.FC = () => {
             <button
               type="button"
               onClick={renderAudio}
-              disabled={rendering || !transcript.trim()}
+              disabled={rendering || !transcript.trim() || !!blocked}
+              title={blocked ?? undefined}
               className="korero-btn-primary"
             >
               {rendering ? (
@@ -214,11 +240,24 @@ export const AudioBriefSettings: React.FC = () => {
               {rendering ? "Rendering…" : "Render audio"}
             </button>
           </div>
+          {blocked && tts && (
+            <p className="flex flex-wrap items-center gap-2 text-xs text-pill-warning" data-testid="render-blocked">
+              <span>{blocked}</span>
+              <button
+                type="button"
+                onClick={() => useNav.getState().go("models")}
+                className="text-aurora-cyan underline-offset-2 hover:underline"
+              >
+                Set up a voice
+              </button>
+            </p>
+          )}
           {rendering && (
             <p className="flex items-center gap-2 text-xs text-text-subtle">
-              <Loader2 size={12} className="animate-spin" /> Rendering on-device —
-              GPU-bound, this can take a few minutes. You can switch tabs; it
-              keeps running and the audio is saved when it finishes.
+              <Loader2 size={12} className="animate-spin" />{" "}
+              {native
+                ? "Reading it aloud on this computer. You can switch tabs; the audio is saved when it finishes."
+                : "Rendering on-device - GPU-bound, this can take a few minutes. You can switch tabs; it keeps running and the audio is saved when it finishes."}
             </p>
           )}
         </section>
@@ -234,7 +273,7 @@ export const AudioBriefSettings: React.FC = () => {
           <div className="flex items-center gap-3 text-xs text-text-muted">
             <a
               href={audioUrl}
-              download="audio-brief.mp3"
+              download={audioPath?.toLowerCase().endsWith(".wav") ? "audio-brief.wav" : "audio-brief.mp3"}
               className="inline-flex items-center gap-1 transition-colors hover:text-aurora-cyan"
             >
               <Download size={13} /> Download

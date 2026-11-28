@@ -54,4 +54,6 @@ describe("draftSpokenScript", () => {
 test("isEngineMissing matches the backend's message", () => {
   expect(isEngineMissing("On-device voice engine not found. Choose its folder in Settings → Models")).toBe(true);
   expect(isEngineMissing("TTS engine failed (exit code: 1).")).toBe(false);
+  // Kōrero 1.54: the reason sent when no voice model or engine is set up.
+  expect(isEngineMissing("No voice is set up yet. Download a voice model in Settings.")).toBe(true);
 });

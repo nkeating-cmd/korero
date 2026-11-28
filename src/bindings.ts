@@ -1354,6 +1354,41 @@ async ttsEngineStatus() : Promise<Result<string, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async ttsStatus() : Promise<TtsStatus> {
+    return await TAURI_INVOKE("tts_status");
+},
+async ttsSetChoice(engine: string | null, modelId: string | null, voice: string | null) : Promise<Result<TtsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_set_choice", { engine, modelId, voice }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async ttsDownloadModel(modelId: string) : Promise<Result<TtsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_download_model", { modelId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async ttsDeleteModel(modelId: string) : Promise<Result<TtsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_delete_model", { modelId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async ttsPreview(voice: string | null, text: string | null) : Promise<Result<RenderReport, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_preview", { voice, text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async pullOllamaModel(modelName: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("pull_ollama_model", { modelName }) };
@@ -1445,7 +1480,7 @@ sample: string;
  * `size_vram / size`). Below ~0.9, part runs on the processor.
  */
 gpu_share: number | null }
-export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; push_to_talk: boolean; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; always_on_microphone?: boolean; selected_microphone?: string | null; clamshell_microphone?: string | null; selected_output_device?: string | null; translate_to_english?: boolean; selected_language?: string; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; custom_words?: string[]; model_unload_timeout?: ModelUnloadTimeout; word_correction_threshold?: number; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null; mute_while_recording?: boolean; meeting_recording_dir?: string | null; meeting_export_dir?: string | null; tts_engine_dir?: string | null; denoise_enabled?: boolean; save_crash_reports?: boolean; transcript_corrections?: { wrong: string; right: string }[]; post_process_app_routes?: string[]; append_trailing_space?: boolean; written_forms_enabled?: boolean; known_addresses?: string[]; learning_enabled?: boolean; learned_pairs?: LearnedPair[]; app_language?: string; experimental_enabled?: boolean; lazy_stream_close?: boolean; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; paste_delay_ms?: number; typing_tool?: TypingTool; external_script_path: string | null; custom_filler_words?: string[] | null; whisper_accelerator?: WhisperAcceleratorSetting; ort_accelerator?: OrtAcceleratorSetting; whisper_gpu_device?: number; extra_recording_buffer_ms?: number }
+export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; push_to_talk: boolean; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; always_on_microphone?: boolean; selected_microphone?: string | null; clamshell_microphone?: string | null; selected_output_device?: string | null; translate_to_english?: boolean; selected_language?: string; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; custom_words?: string[]; model_unload_timeout?: ModelUnloadTimeout; word_correction_threshold?: number; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null; mute_while_recording?: boolean; meeting_recording_dir?: string | null; meeting_export_dir?: string | null; tts_engine_dir?: string | null; tts_engine?: string | null; tts_voice_model?: string | null; tts_voice?: string | null; denoise_enabled?: boolean; save_crash_reports?: boolean; transcript_corrections?: { wrong: string; right: string }[]; post_process_app_routes?: string[]; append_trailing_space?: boolean; written_forms_enabled?: boolean; known_addresses?: string[]; learning_enabled?: boolean; learned_pairs?: LearnedPair[]; app_language?: string; experimental_enabled?: boolean; lazy_stream_close?: boolean; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; paste_delay_ms?: number; typing_tool?: TypingTool; external_script_path: string | null; custom_filler_words?: string[] | null; whisper_accelerator?: WhisperAcceleratorSetting; ort_accelerator?: OrtAcceleratorSetting; whisper_gpu_device?: number; extra_recording_buffer_ms?: number }
 /**
  * Result of rebuilding a room meeting's transcript.
  */
@@ -1527,6 +1562,26 @@ export type LearnOutcome = { learnt: LearnedPair[]; watching: number; switched_o
  */
 export type LearnedPair = { heard: string; meant: string; seen?: number; off?: boolean; last_seen?: string; suggest_only?: boolean }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
+export type RenderReport = { path: string; model: string; voice: string; chars: number; chunks: number; load_ms: number; 
+/**
+ * Turning the text into sounds (the phonemiser), all sentences.
+ */
+phonemes_ms: number; first_audio_ms: number; total_ms: number; audio_ms: number }
+export type TtsStatus = { 
+/**
+ * The engine Render will use now: "kokoro", "external" or "none".
+ */
+engine: string; 
+/**
+ * What the user asked for: "auto", "kokoro" or "external".
+ */
+preference: string; 
+/**
+ * True when Render can run. When false, `reason` says why, in plain words.
+ */
+ready: boolean; reason: string | null; models: VoiceModelStatus[]; voices: VoiceOption[]; voice: string; external_ready: boolean; external_path: string | null; external_reason: string | null }
+export type VoiceModelStatus = { id: string; name: string; description: string; size_mb: number; downloaded: boolean; active: boolean }
+export type VoiceOption = { id: string; label: string }
 export type ModelInfo = { id: string; name: string; description: string; filename: string; url: string | null; sha256: string | null; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; is_directory: boolean; engine_type: EngineType; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean }
 export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null }
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_15"

@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import { commands } from "@/bindings";
 import { isEngineMissing } from "@/lib/briefScript";
 import { useNav } from "./navStore";
+import { useTtsStore } from "./ttsStore";
 
 // Shared rules every format obeys (audio is linear; write for the ear).
 const BASE_RULES =
@@ -183,10 +184,14 @@ export const useAudioBriefStore = create<AudioBriefState>((set, get) => ({
     if (rendering) return;
     set({ rendering: true, audioPath: null });
     try {
+      // Kōrero 1.54 (D-017): with a Kokoro voice model in use, `speaker` is its
+      // voice id and there is no style; the external engine keeps its own.
+      const tts = useTtsStore.getState().status ?? (await useTtsStore.getState().refresh());
+      const native = tts?.engine === "kokoro";
       const r = await commands.meetingGenerateAudioBrief(
         text,
-        speaker === "Default" ? null : speaker,
-        style || null,
+        native ? (tts?.voice ?? null) : speaker === "Default" ? null : speaker,
+        native ? null : style || null,
         tempo,
       );
       if (r.status !== "ok") throw new Error(r.error);

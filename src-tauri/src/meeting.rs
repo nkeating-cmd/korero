@@ -615,7 +615,7 @@ fn default_meetings_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// audio-brief MP3s). Honours `meeting_recording_dir` when set; fails OPEN to
 /// the default folder (logged) so a vanished custom drive never blocks a
 /// recording from starting.
-fn meetings_dir(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn meetings_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let settings = crate::settings::get_settings(app);
     if let Some(custom) = settings
         .meeting_recording_dir
@@ -1157,7 +1157,7 @@ pub fn cleanup_old_recordings(app: &AppHandle) {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let is_meeting_wav = name.starts_with("meeting-") && ext == "wav";
             let is_test_wav = name.starts_with("test-") && ext == "wav";
-            let is_brief = name.starts_with("audio-brief-") && (ext == "mp3" || ext == "txt");
+            let is_brief = name.starts_with("audio-brief-") && (ext == "mp3" || ext == "txt" || ext == "wav");
             if !is_meeting_wav && !is_test_wav && !is_brief {
                 continue;
             }
@@ -1400,6 +1400,11 @@ fn resolve_tts_engine(configured: Option<&str>) -> Result<PathBuf, String> {
         })
 }
 
+/// Kōrero 1.54: the external engine's folder for `tts::status`, by the same rules.
+pub(crate) fn tts_engine_dir_for(configured: Option<&str>) -> Result<PathBuf, String> {
+    resolve_tts_engine(configured)
+}
+
 /// Kōrero (v1.22.0): report whether the on-device TTS (audio-brief) engine is
 /// installed — for the Models page. Ok(path) = found at that directory;
 /// Err(message) = not found, with the locations it looked in. Read-only probe.
@@ -1450,6 +1455,21 @@ pub async fn meeting_generate_audio_brief(
     if text.is_empty() {
         return Err("Nothing to narrate — generate notes first.".to_string());
     }
+    // Kōrero 1.54 (D-017): Kokoro, on this computer, when a voice model is the
+    // engine in use. It reads in chunks, so the external engine's word cap and
+    // 6,000-character cut below do not apply. `speaker` is a Kokoro voice id here.
+    match crate::tts::active_engine(&app) {
+        crate::tts::Engine::Kokoro => {
+            let r = crate::tts::render_native(&app, &text, speaker.as_deref(), tempo, "audio-brief").await?;
+            return Ok(r.path);
+        }
+        crate::tts::Engine::None => {
+            return Err(crate::tts::status(&app)
+                .reason
+                .unwrap_or_else(|| "On-device voice engine not found.".to_string()));
+        }
+        crate::tts::Engine::External => {}
+    }
     if let Some(msg) = brief_too_long(&text) {
         return Err(msg);
     }
@@ -1472,6 +1492,10 @@ pub async fn meeting_generate_audio_brief(
         let engine = resolve_tts_engine(configured.as_deref())?;
         let py = engine.join(r".venv\Scripts\python.exe");
         let script = engine.join("audio_brief.py");
+        // Kōrero 1.54: the engine writes its MP3 with ffmpeg; say so before a long render.
+        if !crate::tts::ffmpeg_on_path() {
+            return Err("The external voice engine needs ffmpeg on this computer's PATH.".to_string());
+        }
 
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1507,6 +1531,9 @@ pub async fn meeting_generate_audio_brief(
         let tempo_val = tempo.filter(|t| *t > 0.0).unwrap_or(1.12);
         cmd.arg("--tempo").arg(format!("{tempo_val}"));
         cmd.current_dir(&engine);
+        // Kōrero 1.54 (D-017): never let the engine fetch weights from Hugging
+        // Face at render time; a missing model fails instead of downloading.
+        cmd.env("HF_HUB_OFFLINE", "1").env("TRANSFORMERS_OFFLINE", "1");
         // Windows: suppress the console window that flashes when launching
         // python.exe (CREATE_NO_WINDOW). Without this a black cmd window pops
         // up for the whole multi-minute render.
@@ -1683,7 +1710,7 @@ pub async fn meeting_move_recordings(
             .to_string();
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let is_media = (name.starts_with("meeting-") && ext == "wav")
-            || (name.starts_with("audio-brief-") && ext == "mp3");
+            || (name.starts_with("audio-brief-") && (ext == "mp3" || ext == "wav"));
         if !is_media {
             continue; // meetings.json, tmp files, user files: never touched
         }

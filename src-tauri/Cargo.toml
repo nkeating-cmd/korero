@@ -107,6 +107,10 @@ futures-util = "0.3"
 # transcribe-rs uses, so the app keeps one ONNX runtime (cargo tree -i ort-sys).
 ort = { version = "=2.0.0-rc.12", features = ["ndarray"] }
 ndarray = "0.17"
+# Kōrero 1.54 (D-017): English text to Kokoro phonemes. Exact pin; the default
+# `espeak` feature is OFF because it builds espeak-ng (GPL-3) through espeak-rs.
+# Guard: `cargo tree -i espeak-rs` must find nothing.
+misaki-rs = { version = "=0.11.0", default-features = false }
 knf-rs = "=0.3.2"
 rustfft = "6.4.0"
 strsim = "0.11.0"

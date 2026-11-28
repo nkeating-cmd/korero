@@ -675,6 +675,16 @@ pub struct AppSettings {
     // Accepted only if it holds the engine (meeting::is_tts_engine_dir).
     #[serde(default)]
     pub tts_engine_dir: Option<String>,
+    /// Kōrero 1.54 (D-017): the voice for audio briefs: "kokoro", "external"
+    /// (the engine folder above) or None = automatic (a downloaded Kokoro
+    /// model first, then the external engine). See `tts::status`.
+    #[serde(default)]
+    pub tts_engine: Option<String>,
+    /// Kōrero 1.54: the Kokoro model in use (`tts::MODELS` id) and its voice.
+    #[serde(default)]
+    pub tts_voice_model: Option<String>,
+    #[serde(default)]
+    pub tts_voice: Option<String>,
     #[serde(default)]
     pub mute_while_recording: bool,
     #[serde(default)]
@@ -1632,6 +1642,9 @@ pub fn get_default_settings() -> AppSettings {
         meeting_recording_dir: None,
         meeting_export_dir: None,
         tts_engine_dir: None,
+        tts_engine: None,
+        tts_voice_model: None,
+        tts_voice: None,
         mute_while_recording: false,
         append_trailing_space: true,  // Kōrero: smoother inline dictation
         written_forms_enabled: default_written_forms_enabled(),
