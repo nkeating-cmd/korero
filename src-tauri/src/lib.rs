@@ -13,6 +13,7 @@ mod update_check; // Kōrero (v1.16.0): notify-only update check (own repo only)
 mod window_info; // Kōrero (v1.18.1): contextual-routing spike (active window title)
 mod diarise; // Kōrero 1.45 (D-007): in-room speaker separation
 mod tts; // Kōrero 1.54 (D-017): on-device voices for audio briefs
+mod documents; // Kōrero 1.54 (D-018): Word, PDF, text to Markdown
 mod meeting; // Kōrero (v1.13.0): meeting recorder (mic + system loopback)
 mod meeting_capture; // Kōrero (v1.13.2, Phase A): streaming-to-disk meeting capture
 #[cfg(windows)]
@@ -658,6 +659,7 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             tts::tts_download_model,
             tts::tts_delete_model,
             tts::tts_preview,
+            documents::document_to_markdown, // Kōrero 1.54 (D-018)
             // Kōrero fork (v1.13.4): meetings metadata store on disk.
             meeting::meetings_store_load,
             meeting::meetings_store_save,

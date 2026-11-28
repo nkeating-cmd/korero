@@ -107,6 +107,11 @@ Running it where Playwright's pinned Chromium is not installed:
     Text-to-speech, download *Kokoro (standard)*, press Preview with two voices, render a brief from Audio
     briefs and from a meeting's notes, then delete the model and see Render disabled with its reason. The
     comparison renders (`C:\dev\korero-builds\plan-1.54-tts\bakeoff\`) are for Nic's blind listening.
+12. **Documents to Markdown and the Audio briefs page (1.54).** Rust tests convert a Word body (headings, bold,
+    nested lists, a table, entities), a real .docx zip, PDF line joining, and refuse junk without panicking; the
+    browser check covers the voice section, your own instructions in the prompt, and an import read as it is.
+    By hand: import a real Word file and a real PDF from your own documents, check the Markdown, save it, and
+    render it with *Use the text as it is*.
 
 ## Local AI (1.49): by hand on Windows
 

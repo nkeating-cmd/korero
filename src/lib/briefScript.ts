@@ -47,3 +47,84 @@ export async function draftSpokenScript(text: string, prompt: string, post: Post
   }
   return script;
 }
+
+// ---------------------------------------------------------------------------
+// Kōrero 1.54: the Audio Brief page's own prompt, and Markdown read aloud.
+
+/** How long a drafted brief should be. Words at about 150 a minute. */
+export const LENGTHS: { id: string; label: string; words: number }[] = [
+  { id: "short", label: "Short (about 1 minute)", words: 150 },
+  { id: "standard", label: "Standard (about 2 minutes)", words: 280 },
+  { id: "long", label: "Long (about 5 minutes)", words: 700 },
+];
+
+/** Rules every drafted script obeys (audio is linear; write for the ear). */
+export const SPOKEN_RULES =
+  " Write numbers as words (e.g. three hundred and eighty-three dollars); expand abbreviations on first use; remove URLs, reference codes, IDs and emoji; short one-idea sentences; NZ English; no titles, headings, or speaker labels. Return ONLY the script text.";
+
+/**
+ * The drafting prompt: the format's instruction (or the user's own), a target
+ * length, and any extra instructions, then the spoken-script rules.
+ */
+export function buildBriefPrompt(instruction: string, words: number, extra: string): string {
+  const base = instruction.trim() || "Rewrite the text below as a short spoken audio brief.";
+  const more = extra.trim() ? ` Also follow these instructions: ${extra.trim()}` : "";
+  return `${base} Aim for about ${words} words.${more}${SPOKEN_RULES}`;
+}
+
+/** Minutes of speech for a script, at about 150 words a minute (never below 0.1). */
+export const spokenMinutes = (script: string): number =>
+  Math.max(0.1, Math.round((scriptWords(script) / 150) * 10) / 10);
+
+/**
+ * Markdown (an imported document, or notes) made ready to read aloud as it is:
+ * symbols out, headings and list items end with a full stop so the voice pauses,
+ * table rows read as comma-separated cells, links keep their words.
+ */
+export function markdownToSpeech(md: string): string {
+  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let inCode = false;
+  for (const raw of lines) {
+    let line = raw.trim();
+    if (line.startsWith("```")) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) continue;
+    if (/^\|?\s*:?-{3,}/.test(line)) continue; // table separator row
+    const isTable = line.startsWith("|") && line.endsWith("|");
+    if (isTable) {
+      line = line
+        .slice(1, -1)
+        .split(/(?<!\\)\|/)
+        .map((c) => c.trim())
+        .filter(Boolean)
+        .join(", ");
+    }
+    const isHeading = /^#{1,6}\s/.test(line);
+    const isItem = /^([-*+]|\d+[.)])\s/.test(line);
+    line = line
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^>\s?/, "")
+      .replace(/^([-*+]|\d+[.)])\s+/, "")
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/<[^>]+>/g, "")
+      .replace(/(\*\*|__|\*|_|`|~~)/g, "")
+      .replace(/\\\|/g, "|")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!line) {
+      out.push("");
+      continue;
+    }
+    if ((isHeading || isItem || isTable) && !/[.!?:;]$/.test(line)) line += ".";
+    out.push(line);
+  }
+  return out
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}

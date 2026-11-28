@@ -1389,6 +1389,14 @@ async ttsPreview(voice: string | null, text: string | null) : Promise<Result<Ren
     else return { status: "error", error: e  as any };
 }
 },
+async documentToMarkdown(path: string) : Promise<Result<ImportedDocument, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("document_to_markdown", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async pullOllamaModel(modelName: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("pull_ollama_model", { modelName }) };
@@ -1562,6 +1570,19 @@ export type LearnOutcome = { learnt: LearnedPair[]; watching: number; switched_o
  */
 export type LearnedPair = { heard: string; meant: string; seen?: number; off?: boolean; last_seen?: string; suggest_only?: boolean }
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
+export type ImportedDocument = { 
+/**
+ * The file name, without the folder.
+ */
+name: string; 
+/**
+ * "docx", "pdf", "txt" or "md".
+ */
+kind: string; markdown: string; words: number; 
+/**
+ * Plain-language notes about what could not be carried over.
+ */
+notes: string[] }
 export type RenderReport = { path: string; model: string; voice: string; chars: number; chunks: number; load_ms: number; 
 /**
  * Turning the text into sounds (the phonemiser), all sentences.

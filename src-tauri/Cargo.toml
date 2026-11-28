@@ -111,6 +111,12 @@ ndarray = "0.17"
 # `espeak` feature is OFF because it builds espeak-ng (GPL-3) through espeak-rs.
 # Guard: `cargo tree -i espeak-rs` must find nothing.
 misaki-rs = { version = "=0.11.0", default-features = false }
+# Kōrero 1.54 (D-018): documents to Markdown for Audio briefs. Exact pins, all MIT.
+# zip 9 (not the 4.x the updater pulls, which has advisories) reads Word files,
+# deflate only; quick-xml 0.42 (past the 0.38 DoS advisories) walks their XML.
+zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2"] }
+quick-xml = "=0.42.0"
+pdf-extract = "=0.12.1"
 knf-rs = "=0.3.2"
 rustfft = "6.4.0"
 strsim = "0.11.0"

@@ -78,3 +78,65 @@ test.describe("Voice models", () => {
     await expect(page.getByTestId("render-blocked")).toContainText("No voice is set up yet");
   });
 });
+
+test.describe("Audio briefs page (1.54)", () => {
+  let pageErrors: string[];
+  test.beforeEach(({ page }) => {
+    pageErrors = [];
+    page.on("pageerror", (e) => pageErrors.push(e.message));
+  });
+  test.afterEach(() => {
+    expect(pageErrors, "uncaught errors on the page").toEqual([]);
+  });
+
+  test("the voice can be chosen and heard before any script exists", async ({ page }) => {
+    await installTauriMock(page, [], {
+      tts_status: status(true),
+      tts_preview: { path: "C:/x/audio-brief-preview-2.wav", model: "kokoro-small", voice: "bm_george", chars: 10, chunks: 1, load_ms: 1, phonemes_ms: 1, first_audio_ms: 2, total_ms: 3, audio_ms: 4000 },
+    });
+    await open(page, "Audio briefs");
+    const voice = page.getByTestId("brief-voice");
+    await expect(voice).toContainText("Reads with Kokoro (small) on this computer.");
+    await voice.getByTestId("brief-preview-voice").click();
+    expect(await argsOf(page, "tts_preview")).toMatchObject({ voice: "bf_emma" });
+    await expect(voice.getByTestId("brief-voice-audio")).toHaveCount(1);
+    await voice.getByRole("button", { name: "Hear every voice" }).click();
+    await expect(voice.getByTestId("brief-voice-gallery")).toContainText("George (British, male)");
+  });
+
+  test("your own instructions, length and extra instructions go into the draft prompt", async ({ page }) => {
+    await installTauriMock(page, [], { tts_status: status(true) });
+    await open(page, "Audio briefs");
+    await page.getByLabel("Source text").fill("The quarterly review notes.");
+    const fmt = page.getByTestId("brief-format");
+    await fmt.getByRole("button", { name: "Standard brief" }).click();
+    await page.getByText("Your own instructions", { exact: true }).last().click();
+    await page.getByLabel("Your own instructions").fill("A board update, risks first.");
+    await page.getByLabel("Extra instructions").fill("leave out names");
+    await fmt.getByRole("button", { name: "Draft script" }).click();
+    const args = (await argsOf(page, "meeting_post_process")) as { prompt: string };
+    expect(args.prompt).toContain("A board update, risks first. Aim for about 280 words. Also follow these instructions: leave out names");
+    await expect(page.getByLabel("Spoken script")).not.toHaveValue("");
+  });
+
+  test("an imported file becomes Markdown, and can be read as it is", async ({ page }) => {
+    await installTauriMock(page, [], {
+      tts_status: status(true),
+      "plugin:dialog|open": "C:/docs/Programme review.docx",
+      document_to_markdown: {
+        name: "Programme review.docx",
+        kind: "docx",
+        markdown: "# Programme review\n\n- First action\n- Second action",
+        words: 7,
+        notes: ["1 picture(s) or drawing(s) were left out; only text comes across."],
+      },
+    });
+    await open(page, "Audio briefs");
+    await page.getByRole("button", { name: /Import a file/ }).click();
+    expect(await argsOf(page, "document_to_markdown")).toEqual({ path: "C:/docs/Programme review.docx" });
+    await expect(page.getByLabel("Source text")).toHaveValue("# Programme review\n\n- First action\n- Second action");
+    await expect(page.getByTestId("brief-imported")).toContainText("Programme review.docx converted to Markdown");
+    await page.getByRole("button", { name: "Use the text as it is" }).click();
+    await expect(page.getByLabel("Spoken script")).toHaveValue("Programme review.\n\nFirst action.\nSecond action.");
+  });
+});

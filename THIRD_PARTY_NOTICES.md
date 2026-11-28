@@ -54,6 +54,8 @@ own licence at the point of download:
 - **misaki-rs** (English text to Kokoro sounds; dictionaries from **misaki**, hexgrad, Apache-2.0) — MIT. Built
   without its `espeak` feature, so no espeak-ng (GPL-3) code is included.
 - **language-tokenizer** 0.1.0 (a misaki-rs dependency) — WTFPL (licence file; no licence field).
+- **zip** 9.8.1, **quick-xml** 0.42.0 (reading Word files) and **pdf-extract** 0.12.1 with **lopdf** (reading
+  PDFs) — MIT. Used to turn documents into Markdown on this computer (D-018).
 
 ## Fonts
 
