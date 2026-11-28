@@ -93,7 +93,7 @@ pub(crate) const MODELS: &[VoiceModelDef] = &[
     VoiceModelDef {
         id: "kokoro-small",
         name: "Kokoro (smallest download)",
-        description: "Compressed to 92 MB, but about three times slower to read aloud.",
+        description: "The smallest download, but about three times slower to read aloud.",
         file: ModelFile {
             name: "model_quantized.onnx",
             url: hf!("onnx/model_quantized.onnx"),
