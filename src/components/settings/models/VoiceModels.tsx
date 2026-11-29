@@ -121,8 +121,8 @@ export const VoiceModels: React.FC = () => {
         <h2 className="text-sm font-semibold text-text">Text-to-speech (audio briefs)</h2>
       </div>
       <p className="text-sm leading-relaxed text-text-muted">
-        A voice model reads your notes and briefs aloud on this computer. Nothing leaves your machine
-        except the one-off download of the model.
+        A voice model reads your notes and briefs aloud on this computer, with nothing sent anywhere
+        except the one-off download of the model. Drafting a brief's script uses your AI clean-up service.
       </p>
 
       {!status ? (

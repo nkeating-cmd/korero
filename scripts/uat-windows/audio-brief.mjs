@@ -93,7 +93,8 @@ try {
   for (const id of ids) present.push((await page.getByTestId(id).count()) > 0);
   claim("Source, Script, Voice, Preview and the privacy line are all on the page", present.every(Boolean), JSON.stringify(present));
   const local = await call("meeting_provider_is_local");
-  const badge = (await page.getByTestId("brief-privacy").innerText()).trim();
+  const badgeEl = page.getByTestId("brief-privacy");
+  const badge = (await badgeEl.count()) ? (await badgeEl.innerText()).trim() : "(no privacy line)";
   const saysStays = badge.includes("nothing leaves your machine");
   claim("the privacy line matches where drafting really goes", local.ok && saysStays === (local.data === true), `local=${local.data} badge="${badge}"`);
   claim("with a cloud clean-up service the page says so by the Draft button",

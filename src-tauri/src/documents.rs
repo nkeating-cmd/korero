@@ -25,6 +25,12 @@ const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_XML_BYTES: u64 = 40 * 1024 * 1024;
 /// Markdown longer than this is cut, with a note.
 const MAX_MARKDOWN_CHARS: usize = 400_000;
+/// While converting, stop once the output passes this many bytes. The character cap above is
+/// applied at the end; this bound stops a small crafted file growing into gigabytes first.
+const MAX_BUILD_BYTES: usize = MAX_MARKDOWN_CHARS * 4;
+/// Word tables wider or longer than this are cut (a crafted file can declare thousands).
+const MAX_TABLE_COLS: usize = 64;
+const MAX_TABLE_ROWS: usize = 20_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ImportedDocument {
@@ -233,8 +239,16 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut cell: Option<String> = None;
     let mut images = 0usize;
+    let mut skip_row = false;
+    let mut cut_table = false;
+    let mut built = 0usize;
+    let mut cut_doc = false;
 
     loop {
+        if built > MAX_BUILD_BYTES {
+            cut_doc = true;
+            break;
+        }
         let ev = reader.read_event().map_err(|e| format!("The Word document could not be read: {e}"))?;
         let empty = matches!(ev, Event::Empty(_));
         match ev {
@@ -285,7 +299,14 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
                             rows.clear();
                         }
                     }
-                    "tr" if !empty && table_depth == 1 => rows.push(Vec::new()),
+                    "tr" if !empty && table_depth == 1 => {
+                        skip_row = rows.len() >= MAX_TABLE_ROWS;
+                        if skip_row {
+                            cut_table = true;
+                        } else {
+                            rows.push(Vec::new());
+                        }
+                    }
                     "tc" if !empty && table_depth == 1 => cell = Some(String::new()),
                     "drawing" | "pict" => images += 1,
                     _ => {}
@@ -327,6 +348,7 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
                             }
                         } else if table_depth == 0 {
                             if let Some(md) = p.markdown() {
+                                built += md.len() + 2;
                                 blocks.push(md);
                             }
                         }
@@ -334,13 +356,20 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
                 }
                 "tc" if table_depth == 1 => {
                     if let (Some(c), Some(row)) = (cell.take(), rows.last_mut()) {
-                        row.push(c.replace('|', "\\|"));
+                        if skip_row {
+                            // a row past MAX_TABLE_ROWS: dropped (noted)
+                        } else if row.len() < MAX_TABLE_COLS {
+                            row.push(c.replace('|', "\\|"));
+                        } else {
+                            cut_table = true;
+                        }
                     }
                 }
                 "tbl" => {
                     table_depth = table_depth.saturating_sub(1);
                     if table_depth == 0 {
-                        if let Some(t) = table_markdown(&rows) {
+                        if let Some(t) = table_markdown(&rows, MAX_BUILD_BYTES.saturating_sub(built)) {
+                            built += t.len() + 2;
                             blocks.push(t);
                         }
                         rows.clear();
@@ -355,6 +384,14 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
     if images > 0 {
         notes.push(format!("{images} picture(s) or drawing(s) were left out; only text comes across."));
     }
+    if cut_table {
+        notes.push(format!(
+            "A table was larger than {MAX_TABLE_COLS} columns or {MAX_TABLE_ROWS} rows, so only that much of it was kept."
+        ));
+    }
+    if cut_doc {
+        notes.push("The document was very long, so only its first part was kept.".to_string());
+    }
     // Keep list items together; everything else is separated by a blank line.
     let mut md = String::new();
     for (i, b) in blocks.iter().enumerate() {
@@ -367,8 +404,9 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
     Ok((md, notes))
 }
 
-fn table_markdown(rows: &[Vec<String>]) -> Option<String> {
-    let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+/// A Markdown table, stopping once it passes `budget` bytes.
+fn table_markdown(rows: &[Vec<String>], budget: usize) -> Option<String> {
+    let width = rows.iter().map(|r| r.len()).max().unwrap_or(0).min(MAX_TABLE_COLS);
     if width == 0 {
         return None;
     }
@@ -378,7 +416,15 @@ fn table_markdown(rows: &[Vec<String>]) -> Option<String> {
         format!("| {} |", cells.join(" | "))
     };
     let mut out = vec![line(&rows[0]), format!("|{}", " --- |".repeat(width))];
-    out.extend(rows.iter().skip(1).map(line));
+    let mut size: usize = out.iter().map(|l| l.len() + 1).sum();
+    for r in rows.iter().skip(1) {
+        if size > budget {
+            break;
+        }
+        let l = line(r);
+        size += l.len() + 1;
+        out.push(l);
+    }
     Some(out.join("\n"))
 }
 
@@ -563,6 +609,32 @@ mod tests {
         assert_eq!(p[3], "Replace the filter within a fortnight, then re-inspect at the next quarterly visit.");
         assert_eq!(p[4], "Next cooperative step.");
         assert_eq!(p.len(), 5, "{p:?}");
+    }
+
+    #[test]
+    fn a_crafted_word_table_cannot_blow_up_memory() {
+        // Review finding (29 Nov): one row of 50,000 cells then 50,000 empty rows used to be
+        // padded to 2.5 billion cells. Now it is cut while converting, with a note.
+        let mut xml = String::from("<w:document xmlns:w=\"w\"><w:body><w:tbl><w:tr>");
+        xml.push_str(&"<w:tc></w:tc>".repeat(50_000));
+        xml.push_str("</w:tr>");
+        xml.push_str(&"<w:tr></w:tr>".repeat(50_000));
+        xml.push_str("</w:tbl></w:body></w:document>");
+        let started = std::time::Instant::now();
+        let (md, notes) = word_xml_to_markdown(&xml).unwrap();
+        assert!(md.len() <= MAX_BUILD_BYTES + 1_000, "{} bytes", md.len());
+        assert!(md.lines().next().unwrap().matches('|').count() == MAX_TABLE_COLS + 1);
+        assert!(notes.iter().any(|n| n.starts_with("A table was larger than")), "{notes:?}");
+        assert!(started.elapsed().as_secs() < 10);
+    }
+
+    #[test]
+    fn a_long_document_stops_at_the_build_budget() {
+        let para = format!("<w:p><w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(2_000));
+        let xml = format!("<w:document xmlns:w=\"w\"><w:body>{}</w:body></w:document>", para.repeat(400));
+        let (md, notes) = word_xml_to_markdown(&xml).unwrap();
+        assert!(md.len() <= MAX_BUILD_BYTES + 20_000, "{} bytes", md.len());
+        assert!(notes.iter().any(|n| n.contains("only its first part")), "{notes:?}");
     }
 
     #[test]
