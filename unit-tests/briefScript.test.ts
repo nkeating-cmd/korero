@@ -8,6 +8,11 @@ import {
   draftSpokenScript,
   isEngineMissing,
   scriptWords,
+  buildBriefPrompt,
+  markdownToSpeech,
+  spokenMinutes,
+  LENGTHS,
+  SPOKEN_RULES,
 } from "../src/lib/briefScript";
 
 const words = (n: number) => Array.from({ length: n }, (_, i) => `w${i}`).join(" ");
@@ -54,4 +59,50 @@ describe("draftSpokenScript", () => {
 test("isEngineMissing matches the backend's message", () => {
   expect(isEngineMissing("On-device voice engine not found. Choose its folder in Settings → Models")).toBe(true);
   expect(isEngineMissing("TTS engine failed (exit code: 1).")).toBe(false);
+  // Kōrero 1.54: the reason sent when no voice model or engine is set up.
+  expect(isEngineMissing("No voice is set up yet. Download a voice model in Settings.")).toBe(true);
+});
+
+// Kōrero 1.54: the Audio Brief prompt and reading Markdown aloud.
+test("buildBriefPrompt puts format, length and extra instructions before the spoken rules", () => {
+  const p = buildBriefPrompt("Summarise for the board.", 150, "risks first");
+  expect(p.startsWith("Summarise for the board. Aim for about 150 words. Also follow these instructions: risks first")).toBe(true);
+  expect(p.endsWith(SPOKEN_RULES)).toBe(true);
+  expect(buildBriefPrompt("  ", 280, "")).toContain("spoken audio brief. Aim for about 280 words.");
+});
+
+test("every format's standard prompt keeps the length and the rules", () => {
+  for (const l of LENGTHS) expect(l.words).toBeGreaterThan(0);
+  expect(spokenMinutes("word ".repeat(300))).toBe(2);
+  expect(spokenMinutes("")).toBe(0.1);
+});
+
+test("markdownToSpeech reads headings, lists, tables and links as plain sentences", () => {
+  const md = [
+    "# Programme review",
+    "",
+    "Harbour Rescue Trust confirmed **$42,500** for [training](https://example.com/x).",
+    "",
+    "- First action",
+    "  - *Detail*",
+    "",
+    "| Owner | Due |",
+    "| --- | --- |",
+    "| Mere \\| Tuhoe | 28 Feb |",
+    "",
+    "```",
+    "code is skipped",
+    "```",
+    "See https://example.com for more.",
+  ].join("\n");
+  const s = markdownToSpeech(md);
+  expect(s).toContain("Programme review.");
+  expect(s).toContain("Harbour Rescue Trust confirmed $42,500 for training.");
+  // Nested tags cannot leave a tag behind (CodeQL, PR #34).
+  expect(markdownToSpeech("Before <scr<script>ipt>alert(1)</script> after")).not.toMatch(/[<>]/);
+  expect(s).toContain("First action.\nDetail.");
+  expect(s).toContain("Owner, Due.\nMere | Tuhoe, 28 Feb.");
+  expect(s).not.toContain("code is skipped");
+  expect(s).not.toContain("http");
+  expect(s).not.toMatch(/[#*`]/);
 });

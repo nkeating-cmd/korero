@@ -1,4 +1,4 @@
-// Kōrero (v1.22.0): Audio Brief state + actions in a Zustand store.
+// Korero (v1.22.0): Audio Brief state + actions in a Zustand store.
 //
 // WHY a store and not component state: the settings panel mounts only the
 // ACTIVE section's component (App.tsx renders SECTIONS_CONFIG[section].component),
@@ -7,65 +7,87 @@
 // script and rendered audio would all reset on return.
 //
 // Holding everything here fixes that: the store is a module-level singleton that
-// outlives the view, and draftTranscript()/renderAudio() are store methods (not
-// bound to the React lifecycle), so they keep running in the BACKGROUND and write
-// their results (the script, and the on-disk MP3 path) into the store even while
-// you're on another tab. Returning to the tab re-binds to the same state.
+// outlives the view, and its actions are store methods (not bound to the React
+// lifecycle), so they keep running in the BACKGROUND and write their results
+// into the store even while you're on another tab.
 //
-// Scope: SESSION memory (survives tab switches, cleared on app restart). The MP3
-// itself is written to disk by the backend regardless, so "audio created" is
-// always saved on disk and reachable via Show in folder.
+// Scope: SESSION memory (survives tab switches, cleared on app restart), except
+// the format, length and your own instructions, which are remembered on this
+// computer (Kōrero 1.54). Rendered audio is written to disk by the backend.
 
 import { create } from "zustand";
 import { toast } from "sonner";
+import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { commands } from "@/bindings";
-import { isEngineMissing } from "@/lib/briefScript";
+import {
+  isEngineMissing,
+  buildBriefPrompt,
+  markdownToSpeech,
+  LENGTHS,
+  SPOKEN_RULES,
+} from "@/lib/briefScript";
 import { useNav } from "./navStore";
+import { useTtsStore } from "./ttsStore";
 
-// Shared rules every format obeys (audio is linear; write for the ear).
-const BASE_RULES =
-  " Write numbers as words (e.g. three hundred and eighty-three dollars); expand abbreviations on first use; remove URLs, reference codes, IDs and emoji; short one-idea sentences; NZ English; no titles, headings, or speaker labels. Return ONLY the script text.";
+export { LENGTHS };
 
-// Template formats for the spoken script — each is a model instruction.
-export const TEMPLATES: { id: string; label: string; prompt: string }[] = [
-  {
-    id: "standard",
-    label: "Standard brief",
-    prompt:
-      "Rewrite the text below into a short SPOKEN audio brief (150-300 words): lead with the single most important point, then supporting detail, then a clean one-line close." +
-      BASE_RULES,
-  },
-  {
-    id: "executive",
-    label: "Executive summary",
-    prompt:
-      "Rewrite the text below into a 120-200 word SPOKEN executive summary: the decision or headline first, then the two or three things that matter and any risk, then what happens next." +
-      BASE_RULES,
-  },
-  {
-    id: "actions",
-    label: "Action items",
-    prompt:
-      "From the text below, produce a SPOKEN run-through of the action items: for each, say who does what by when. Open with a one-line context sentence. Under 200 words." +
-      BASE_RULES,
-  },
-  {
-    id: "insights",
-    label: "Key insights",
-    prompt:
-      "From the text below, give a SPOKEN rundown of the three or four key insights, each a sentence or two, then one 'so what' line on why it matters. Under 220 words." +
-      BASE_RULES,
-  },
-  {
-    id: "narrative",
-    label: "Narrative",
-    prompt:
-      "Retell the text below as a short SPOKEN narrative that flows naturally when heard, about 200-300 words, with a clear beginning, middle and end." +
-      BASE_RULES,
-  },
+// Template formats for the spoken script. `instruction` is the format; the
+// length and any extra instructions are added by buildBriefPrompt. `prompt` is
+// the standard-length prompt, used by the Meetings "Audio brief" button.
+const fmt = (id: string, label: string, description: string, instruction: string) => ({
+  id,
+  label,
+  description,
+  instruction,
+  prompt: buildBriefPrompt(instruction, 280, ""),
+});
+
+export const TEMPLATES: {
+  id: string;
+  label: string;
+  description: string;
+  instruction: string;
+  prompt: string;
+}[] = [
+  fmt(
+    "standard",
+    "Standard brief",
+    "The most important point first, then the detail, then a one-line close.",
+    "Rewrite the text below into a SPOKEN audio brief: lead with the single most important point, then supporting detail, then a clean one-line close.",
+  ),
+  fmt(
+    "executive",
+    "Executive summary",
+    "The decision or headline, the two or three things that matter and any risk, then what happens next.",
+    "Rewrite the text below into a SPOKEN executive summary: the decision or headline first, then the two or three things that matter and any risk, then what happens next.",
+  ),
+  fmt(
+    "actions",
+    "Action items",
+    "Who does what by when, after one line of context.",
+    "From the text below, produce a SPOKEN run-through of the action items: for each, say who does what by when. Open with a one-line context sentence.",
+  ),
+  fmt(
+    "insights",
+    "Key insights",
+    "Three or four insights, then why they matter.",
+    "From the text below, give a SPOKEN rundown of the three or four key insights, each a sentence or two, then one 'so what' line on why it matters.",
+  ),
+  fmt(
+    "narrative",
+    "Narrative",
+    "Told as a short story with a beginning, middle and end.",
+    "Retell the text below as a short SPOKEN narrative that flows naturally when heard, with a clear beginning, middle and end.",
+  ),
+  fmt(
+    "custom",
+    "Your own instructions",
+    "Write the instruction yourself, for example \"a two-minute update for the board, risks first\".",
+    "",
+  ),
 ];
 
-// Preset TTS speakers (plus the engine's default designed voice).
+// Preset speakers of the user's own Qwen3-TTS engine (plus its designed voice).
 export const SPEAKERS = [
   "Default",
   "Serena",
@@ -79,16 +101,15 @@ export const SPEAKERS = [
   "Uncle Fu",
 ];
 
-// Pace presets → engine --tempo value.
+// Pace presets: the engine's tempo, or Kokoro's speed.
 export const TEMPOS: { label: string; value: number }[] = [
-  { label: "Slower", value: 0.95 },
+  { label: "Slower", value: 0.9 },
   { label: "Normal", value: 1.0 },
   { label: "Brisk", value: 1.12 },
   { label: "Fast", value: 1.25 },
 ];
 
-// Delivery styles → the engine's --style (instruct). "" = the voice's natural
-// delivery. Applies to both the designed default voice and the named speakers.
+// Delivery styles: the external engine's --style (instruct). Kokoro has none.
 export const STYLES: { label: string; value: string }[] = [
   { label: "Natural", value: "" },
   { label: "Warm & friendly", value: "warm and friendly" },
@@ -99,115 +120,277 @@ export const STYLES: { label: string; value: string }[] = [
   { label: "Conversational", value: "relaxed and conversational" },
 ];
 
+export { SPOKEN_RULES };
+
+/** What an imported file turned into. */
+export interface ImportInfo {
+  name: string;
+  kind: string;
+  words: number;
+  notes: string[];
+}
+
+const PREFS_KEY = "korero.audioBrief.prefs.v1";
+interface Prefs {
+  templateId: string;
+  lengthId: string;
+  customPrompt: string;
+  extra: string;
+  tempo: number;
+}
+const loadPrefs = (): Partial<Prefs> => {
+  try {
+    return JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Prefs>;
+  } catch {
+    return {};
+  }
+};
+const savePrefs = (p: Prefs) => {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+  } catch {
+    /* storage can be unavailable; the choices still work for this session */
+  }
+};
+
 interface AudioBriefState {
-  // Durable working state.
   source: string;
   transcript: string;
-  audioPath: string | null; // the rendered MP3 path on disk (canonical)
+  audioPath: string | null; // the rendered audio path on disk (canonical)
   engineMissing: boolean;
   templateId: string;
+  lengthId: string;
+  customPrompt: string;
+  extra: string;
   speaker: string;
   tempo: number;
   style: string;
-  // Transient progress flags (NOT persisted — they belong to the live run).
+  imported: ImportInfo | null;
+  voiceSamples: Record<string, string>; // voice id -> sample audio path
+  sampling: string | null; // the voice id being sampled
+  // Transient progress flags.
   drafting: boolean;
   rendering: boolean;
+  importing: boolean;
   // Setters.
   setSource: (v: string) => void;
   setTranscript: (v: string) => void;
   setTemplateId: (v: string) => void;
+  setLengthId: (v: string) => void;
+  setCustomPrompt: (v: string) => void;
+  setExtra: (v: string) => void;
   setSpeaker: (v: string) => void;
   setTempo: (v: number) => void;
   setStyle: (v: string) => void;
   // Background-safe actions.
+  importFile: () => Promise<void>;
+  saveSourceAsMarkdown: () => Promise<void>;
+  useSourceAsScript: () => void;
   draftTranscript: () => Promise<void>;
   renderAudio: () => Promise<void>;
+  sampleVoice: (voiceId: string, label: string) => Promise<void>;
 }
 
-export const useAudioBriefStore = create<AudioBriefState>((set, get) => ({
-  source: "",
-  transcript: "",
-  audioPath: null,
-  engineMissing: false,
-  templateId: TEMPLATES[0].id,
-  speaker: SPEAKERS[0], // "Default"
-  tempo: 1.12, // "Brisk"
-  style: STYLES[0].value, // "" = natural delivery
-  drafting: false,
-  rendering: false,
+const prefs = loadPrefs();
+const validTemplate = TEMPLATES.some((t) => t.id === prefs.templateId) ? prefs.templateId! : TEMPLATES[0].id;
+const validLength = LENGTHS.some((l) => l.id === prefs.lengthId) ? prefs.lengthId! : "standard";
 
-  setSource: (v) => set({ source: v }),
-  setTranscript: (v) => set({ transcript: v }),
-  setTemplateId: (v) => set({ templateId: v }),
-  setSpeaker: (v) => set({ speaker: v }),
-  setTempo: (v) => set({ tempo: v }),
-  setStyle: (v) => set({ style: v }),
+export const useAudioBriefStore = create<AudioBriefState>((set, get) => {
+  const remember = () => {
+    const s = get();
+    savePrefs({
+      templateId: s.templateId,
+      lengthId: s.lengthId,
+      customPrompt: s.customPrompt,
+      extra: s.extra,
+      tempo: s.tempo,
+    });
+  };
+  return {
+    source: "",
+    transcript: "",
+    audioPath: null,
+    engineMissing: false,
+    templateId: validTemplate,
+    lengthId: validLength,
+    customPrompt: prefs.customPrompt ?? "",
+    extra: prefs.extra ?? "",
+    speaker: SPEAKERS[0],
+    tempo: typeof prefs.tempo === "number" ? prefs.tempo : 1.0,
+    style: STYLES[0].value,
+    imported: null,
+    voiceSamples: {},
+    sampling: null,
+    drafting: false,
+    rendering: false,
+    importing: false,
 
-  // Draft a spoken script from the source text via the local post-processing
-  // model. Reads/writes the store (not React state), so it completes and the
-  // script is captured even if the user has navigated away from the tab.
-  draftTranscript: async () => {
-    const { source, drafting, templateId } = get();
-    const text = source.trim();
-    if (!text) {
-      toast.message("Paste or import some text first.");
-      return;
-    }
-    if (drafting) return;
-    set({ drafting: true });
-    try {
-      const tpl = TEMPLATES.find((t) => t.id === templateId) ?? TEMPLATES[0];
-      const r = await commands.meetingPostProcess(text, tpl.prompt, false);
-      if (r.status !== "ok") throw new Error(r.error);
-      // The script changed, so any previously rendered audio is now stale.
-      set({ transcript: r.data.trim(), audioPath: null });
-      toast.success("Draft ready — edit it, then render audio.");
-    } catch (e) {
-      toast.error(`Draft failed: ${String(e)}`);
-    } finally {
-      set({ drafting: false });
-    }
-  },
+    setSource: (v) => set({ source: v }),
+    setTranscript: (v) => set({ transcript: v }),
+    setTemplateId: (v) => {
+      set({ templateId: v });
+      remember();
+    },
+    setLengthId: (v) => {
+      set({ lengthId: v });
+      remember();
+    },
+    setCustomPrompt: (v) => {
+      set({ customPrompt: v });
+      remember();
+    },
+    setExtra: (v) => {
+      set({ extra: v });
+      remember();
+    },
+    setSpeaker: (v) => set({ speaker: v }),
+    setTempo: (v) => {
+      set({ tempo: v });
+      remember();
+    },
+    setStyle: (v) => set({ style: v }),
 
-  // Render the current script to an MP3 via the local TTS engine. The backend
-  // writes the MP3 to disk and runs to completion regardless of the UI, so the
-  // render genuinely continues in the background; on success the on-disk path is
-  // stored (and the MP3 stays saved on disk for Show in folder / Download).
-  renderAudio: async () => {
-    const { transcript, rendering, speaker, style, tempo } = get();
-    const text = transcript.trim();
-    if (!text) {
-      toast.message("Draft or write a script first.");
-      return;
-    }
-    if (rendering) return;
-    set({ rendering: true, audioPath: null });
-    try {
-      const r = await commands.meetingGenerateAudioBrief(
-        text,
-        speaker === "Default" ? null : speaker,
-        style || null,
-        tempo,
-      );
-      if (r.status !== "ok") throw new Error(r.error);
-      set({ engineMissing: false, audioPath: r.data });
-      toast.success("Audio brief ready.");
-    } catch (e) {
-      const msg = String(e);
-      // The backend says "...voice engine not found..." when no local TTS engine
-      // is installed — surface a helpful setup card instead of a bare toast.
-      // 1.44: only a missing engine shows the setup card. The old pattern also
-      // matched "The voice engine stops after about 330 words…" (a long script).
-      if (isEngineMissing(msg)) {
-        set({ engineMissing: true });
-      }
-      toast.error(`Audio render failed: ${msg}`, {
-        action: isEngineMissing(msg)
-          ? { label: "Open Models", onClick: () => useNav.getState().go("models") }
-          : undefined,
+    // Kōrero 1.54 (D-018): pick a Word, text or Markdown file; it becomes
+    // Markdown in the Source box, on this computer.
+    importFile: async () => {
+      if (get().importing) return;
+      const picked = await openFileDialog({
+        title: "Choose a document to turn into Markdown",
+        multiple: false,
+        directory: false,
+        filters: [
+          { name: "Documents", extensions: ["docx", "md", "markdown", "txt"] },
+          { name: "Word", extensions: ["docx"] },
+          { name: "Text or Markdown", extensions: ["md", "markdown", "txt"] },
+        ],
       });
-    } finally {
-      set({ rendering: false });
-    }
-  },
-}));
+      if (!picked || Array.isArray(picked)) return;
+      set({ importing: true });
+      try {
+        const r = await commands.documentToMarkdown(picked);
+        if (r.status !== "ok") throw new Error(r.error);
+        set({
+          source: r.data.markdown,
+          imported: { name: r.data.name, kind: r.data.kind, words: r.data.words, notes: r.data.notes },
+          transcript: "",
+          audioPath: null,
+        });
+        toast.success(`${r.data.name} is now Markdown (${r.data.words.toLocaleString()} words).`);
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : String(e));
+      } finally {
+        set({ importing: false });
+      }
+    },
+
+    saveSourceAsMarkdown: async () => {
+      const { source, imported } = get();
+      if (!source.trim()) return;
+      const base = (imported?.name ?? "audio-brief-source").replace(/\.[^.]+$/, "");
+      const chosen = await saveFileDialog({
+        title: "Save as Markdown",
+        defaultPath: `${base}.md`,
+        filters: [{ name: "Markdown", extensions: ["md"] }],
+      });
+      if (!chosen) return;
+      const r = await commands.meetingExportTranscriptTo(chosen, source);
+      if (r.status === "ok") toast.success(`Saved ${r.data}`);
+      else toast.error(`Could not save: ${r.error}`);
+    },
+
+    // Read the source as it is: Markdown symbols out, no drafting.
+    useSourceAsScript: () => {
+      const text = markdownToSpeech(get().source);
+      if (!text) {
+        toast.message("Paste or import some text first.");
+        return;
+      }
+      set({ transcript: text, audioPath: null });
+    },
+
+    draftTranscript: async () => {
+      const { source, drafting, templateId, lengthId, customPrompt, extra } = get();
+      const text = source.trim();
+      if (!text) {
+        toast.message("Paste or import some text first.");
+        return;
+      }
+      if (drafting) return;
+      const tpl = TEMPLATES.find((t) => t.id === templateId) ?? TEMPLATES[0];
+      if (tpl.id === "custom" && !customPrompt.trim()) {
+        toast.message("Write your own instructions first, or pick a format.");
+        return;
+      }
+      const words = (LENGTHS.find((l) => l.id === lengthId) ?? LENGTHS[1]).words;
+      const prompt = buildBriefPrompt(tpl.id === "custom" ? customPrompt : tpl.instruction, words, extra);
+      set({ drafting: true });
+      try {
+        const r = await commands.meetingPostProcess(text, prompt, false);
+        if (r.status !== "ok") throw new Error(r.error);
+        set({ transcript: r.data.trim(), audioPath: null });
+        toast.success("Draft ready - edit it, then render audio.");
+      } catch (e) {
+        toast.error(`Draft failed: ${String(e)}`);
+      } finally {
+        set({ drafting: false });
+      }
+    },
+
+    renderAudio: async () => {
+      const { transcript, rendering, speaker, style, tempo } = get();
+      const text = transcript.trim();
+      if (!text) {
+        toast.message("Draft or write a script first.");
+        return;
+      }
+      if (rendering) return;
+      set({ rendering: true, audioPath: null });
+      try {
+        // Kōrero 1.54 (D-017): with a Kokoro voice model in use, `speaker` is its
+        // voice id and there is no style; the external engine keeps its own.
+        const tts = useTtsStore.getState().status ?? (await useTtsStore.getState().refresh());
+        const native = tts?.engine === "kokoro";
+        const r = await commands.meetingGenerateAudioBrief(
+          text,
+          native ? (tts?.voice ?? null) : speaker === "Default" ? null : speaker,
+          native ? null : style || null,
+          tempo,
+        );
+        if (r.status !== "ok") throw new Error(r.error);
+        set({ engineMissing: false, audioPath: r.data });
+        toast.success("Audio brief ready.");
+      } catch (e) {
+        const msg = String(e);
+        if (isEngineMissing(msg)) {
+          set({ engineMissing: true });
+        }
+        toast.error(`Audio render failed: ${msg}`, {
+          action: isEngineMissing(msg)
+            ? { label: "Open Models", onClick: () => useNav.getState().go("models") }
+            : undefined,
+        });
+      } finally {
+        set({ rendering: false });
+      }
+    },
+
+    // Kōrero 1.54: hear a voice before choosing it (built-in voices only).
+    sampleVoice: async (voiceId, label) => {
+      if (get().sampling) return;
+      set({ sampling: voiceId });
+      try {
+        const name = label.split(" ")[0];
+        const r = await commands.ttsPreview(
+          voiceId,
+          `Kia ora, I'm ${name}. This is how I would read your audio brief, at the pace you choose.`,
+        );
+        if (r.status !== "ok") throw new Error(r.error);
+        set({ voiceSamples: { ...get().voiceSamples, [voiceId]: r.data.path } });
+      } catch (e) {
+        toast.error(`Could not play that voice: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        set({ sampling: null });
+      }
+    },
+  };
+});

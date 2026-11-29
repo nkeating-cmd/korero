@@ -76,6 +76,11 @@ exceptions = [
     # Korero (v1.18.0): Mozilla's CA bundle ships under CDLA-Permissive-2.0
     # (data licence, permissive, attribution-free). Pulled in by rustls.
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+    # Kōrero 1.54 (D-017): language-tokenizer 0.1.0 (via misaki-rs, the Kokoro
+    # phonemiser) ships a WTFPL licence file and no licence field. WTFPL is
+    # permissive (no conditions). Scoped to this crate; TEST BUILD ONLY until
+    # Nic confirms it, or the phonemiser is replaced, before a release.
+    { allow = ["WTFPL"], crate = "language-tokenizer" },
 ]
 # Force-fail on anything copyleft-strong.
 [[licenses.clarify]]

@@ -1,6 +1,6 @@
 [package]
 name = "korero"
-version = "1.53.0"
+version = "1.54.0"
 description = "Kōrero — speech-to-text, NZ English"
 authors = ["Kyt Services Ltd <nic@kyt.nz>", "cjpais (upstream)"]
 edition = "2021"
@@ -107,6 +107,15 @@ futures-util = "0.3"
 # transcribe-rs uses, so the app keeps one ONNX runtime (cargo tree -i ort-sys).
 ort = { version = "=2.0.0-rc.12", features = ["ndarray"] }
 ndarray = "0.17"
+# Kōrero 1.54 (D-017): English text to Kokoro phonemes. Exact pin; the default
+# `espeak` feature is OFF because it builds espeak-ng (GPL-3) through espeak-rs.
+# Guard: `cargo tree -i espeak-rs` must find nothing.
+misaki-rs = { version = "=0.11.0", default-features = false }
+# Kōrero 1.54 (D-018): documents to Markdown for Audio briefs. Exact pins, all MIT.
+# zip 9 (not the 4.x the updater pulls, which has advisories) reads Word files,
+# deflate only; quick-xml 0.42 (past the 0.38 DoS advisories) walks their XML.
+zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2"] }
+quick-xml = "=0.42.0"
 knf-rs = "=0.3.2"
 rustfft = "6.4.0"
 strsim = "0.11.0"

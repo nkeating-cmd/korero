@@ -1,25 +1,19 @@
 /* eslint-disable i18next/no-literal-string */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ask, open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { toast } from "sonner";
+import { ask } from "@tauri-apps/plugin-dialog";
 import {
   ChevronDown,
   Globe,
   Mic2,
   Wand2,
-  AudioLines,
-  CheckCircle2,
-  AlertTriangle,
-  Loader2,
-  FolderOpen,
 } from "lucide-react";
 import type { ModelCardStatus } from "@/components/onboarding";
 import { ModelCard } from "@/components/onboarding";
 import { useModelStore } from "@/stores/modelStore";
 import { LANGUAGES } from "@/lib/constants/languages.ts";
-import { commands, type ModelInfo } from "@/bindings";
+import type { ModelInfo } from "@/bindings";
+import { VoiceModels } from "./VoiceModels";
 
 // check if model supports a language based on its supported_languages list
 const modelSupportsLanguage = (model: ModelInfo, langCode: string): boolean => {
@@ -48,45 +42,6 @@ export const ModelsSettings: React.FC = () => {
     selectModel,
     deleteModel,
   } = useModelStore();
-
-  // v1.22.0: live status of the on-device TTS (audio-brief) engine, shown in the
-  // Text-to-speech section so Models is the single place to check every model.
-  const [ttsState, setTtsState] = useState<
-    | { kind: "checking" }
-    | { kind: "ready"; path: string }
-    | { kind: "missing"; detail: string }
-  >({ kind: "checking" });
-
-  const checkTts = async () => {
-    setTtsState({ kind: "checking" });
-    try {
-      const r = await commands.ttsEngineStatus();
-      if (r.status === "ok") setTtsState({ kind: "ready", path: r.data });
-      else setTtsState({ kind: "missing", detail: r.error });
-    } catch (e) {
-      setTtsState({ kind: "missing", detail: String(e) });
-    }
-  };
-
-  useEffect(() => {
-    checkTts();
-  }, []);
-
-  // 1.44: point Kōrero at the voice engine's folder. The folder must already
-  // hold the engine (the backend checks); nothing is installed or searched for.
-  const chooseTtsFolder = async () => {
-    const picked = await openFileDialog({
-      directory: true,
-      title: "Choose the voice engine folder (it holds audio_brief.py)",
-    });
-    if (!picked || Array.isArray(picked)) return;
-    const r = await commands.setTtsEngineDir(picked);
-    if (r.status !== "ok") {
-      toast.error(String(r.error));
-      return;
-    }
-    await checkTts();
-  };
 
   // click outside handler for language dropdown
   useEffect(() => {
@@ -466,95 +421,8 @@ export const ModelsSettings: React.FC = () => {
         </div>
       </section>
 
-      {/* v1.22.0: Text-to-Speech (audio-brief voice) — live engine status via
-          tts_engine_status, reusing the same resolver as the renderer. */}
-      <section className="space-y-2 pt-2">
-        <div className="flex items-center gap-2">
-          <AudioLines className="h-4 w-4 text-aurora-cyan" />
-          <h2 className="text-sm font-semibold text-text">
-            Text-to-speech (audio brief)
-          </h2>
-        </div>
-        <div className="space-y-3 rounded-xl border border-glass-border bg-glass-surface-thin p-4 text-sm leading-relaxed text-text-muted">
-          <p>
-            The audio-brief voice reads your notes aloud, fully on-device. It is
-            an optional add-on, set up separately from the app.
-          </p>
-
-          {ttsState.kind === "checking" && (
-            <div className="flex items-center gap-2 text-text-subtle">
-              <Loader2 className="h-4 w-4 animate-spin" /> Checking for the voice
-              engine…
-            </div>
-          )}
-
-          {ttsState.kind === "ready" && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 text-pill-positive">
-                <CheckCircle2 className="h-4 w-4" />
-                <span className="font-medium">Voice engine ready</span>
-              </div>
-              <p className="break-all font-mono text-xs text-text-subtle">
-                {ttsState.path}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => revealItemInDir(ttsState.path).catch(() => {})}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-glass-border px-2.5 py-1.5 text-xs text-text-muted transition-colors hover:text-aurora-cyan"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" /> Open engine folder
-                </button>
-                <button
-                  type="button"
-                  onClick={checkTts}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-glass-border px-2.5 py-1.5 text-xs text-text-muted transition-colors hover:text-aurora-cyan"
-                >
-                  Re-check
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void chooseTtsFolder()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-glass-border px-2.5 py-1.5 text-xs text-text-muted transition-colors hover:text-aurora-cyan"
-                >
-                  Change folder…
-                </button>
-              </div>
-            </div>
-          )}
-
-          {ttsState.kind === "missing" && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 text-pill-warning">
-                <AlertTriangle className="h-4 w-4" />
-                <span className="font-medium">Voice engine not set up</span>
-              </div>
-              <p>
-                Speech-to-text and notes work without it. To enable spoken
-                audio briefs, install the local voice engine, then choose its
-                folder here (the one that holds{" "}
-                <span className="font-mono text-xs">audio_brief.py</span>).
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => void chooseTtsFolder()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-glass-border px-2.5 py-1.5 text-xs text-text-muted transition-colors hover:text-aurora-cyan"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" /> Choose folder…
-                </button>
-                <button
-                  type="button"
-                  onClick={checkTts}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-glass-border px-2.5 py-1.5 text-xs text-text-muted transition-colors hover:text-aurora-cyan"
-                >
-                  Re-check
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
+      {/* Kōrero 1.54 (D-017): voice models for audio briefs. */}
+      <VoiceModels />
     </div>
   );
 };
