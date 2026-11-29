@@ -36,7 +36,9 @@ import {
  * 1 Source: paste text, or import a Word, PDF, text or Markdown file (turned
  *   into Markdown on this computer; it can be saved as a .md file).
  * 2 Script: a format (or your own instructions), a length and extra
- *   instructions; draft it with the local model, or read the text as it is.
+ *   instructions; draft it with the AI clean-up model, or read the text as it is.
+ *   Drafting sends the text to that model; the page says so unless the model
+ *   is on this computer (meeting_provider_is_local, the strict loopback check).
  * 3 Voice: choose and hear the voice, pace and (for your own engine) style,
  *   before anything is drafted.
  * 4 Spoken script: edit, then render on this computer.
@@ -50,10 +52,19 @@ export const AudioBriefSettings: React.FC = () => {
   const { status: tts, refresh: refreshTts, setStatus: setTts } = useTtsStore();
   const [showGallery, setShowGallery] = useState(false);
   const [playing, setPlaying] = useState<string | null>(null);
+  // null until known; anything but true is treated as "leaves this computer" (fail closed).
+  const [draftLocal, setDraftLocal] = useState<boolean | null>(null);
 
   useEffect(() => {
     void refreshTts();
   }, [refreshTts]);
+
+  useEffect(() => {
+    commands
+      .meetingProviderIsLocal()
+      .then((r) => setDraftLocal(r.status === "ok" ? r.data : null))
+      .catch(() => setDraftLocal(null));
+  }, []);
 
   const native = tts?.engine === "kokoro";
   const external = tts?.engine === "external";
@@ -91,12 +102,17 @@ export const AudioBriefSettings: React.FC = () => {
       <header className="space-y-1">
         <h1 className="kx-title">Audio briefs</h1>
         <p className="max-w-prose kx-meta">
-          Turn any text or document into a spoken brief, entirely on your device. Choose a format and a
+          Turn any text or document into a spoken brief, read aloud on this computer. Choose a format and a
           voice, draft a script you can edit (or read the text as it is), then render it.
         </p>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-glass-border bg-glass-surface-thin px-2.5 py-1 text-xs font-medium text-text-muted">
+        <span
+          data-testid="brief-privacy"
+          className="inline-flex items-center gap-1.5 rounded-full border border-glass-border bg-glass-surface-thin px-2.5 py-1 text-xs font-medium text-text-muted"
+        >
           <ShieldCheck size={13} className="text-aurora-cyan" />
-          On-device · nothing leaves your machine
+          {draftLocal === true
+            ? "On-device · nothing leaves your machine"
+            : "Voice on this computer · drafting uses your AI clean-up service"}
         </span>
       </header>
 
@@ -184,6 +200,12 @@ export const AudioBriefSettings: React.FC = () => {
           <p className="text-xs text-pill-warning">
             Your own voice engine reads up to about {MAX_BRIEF_WORDS} words at a time. Choose Short or Standard,
             or use a Kokoro voice model.
+          </p>
+        )}
+        {draftLocal !== true && (
+          <p className="text-xs text-text-subtle" data-testid="brief-draft-disclosure">
+            Draft script sends the text to your AI clean-up service (set in AI clean-up &amp; notes), which is not
+            on this computer. Use the text as it is keeps everything here.
           </p>
         )}
         <div className="flex flex-wrap justify-end gap-2">

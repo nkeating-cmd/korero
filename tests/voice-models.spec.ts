@@ -139,4 +139,20 @@ test.describe("Audio briefs page (1.54)", () => {
     await page.getByRole("button", { name: "Use the text as it is" }).click();
     await expect(page.getByLabel("Spoken script")).toHaveValue("Programme review.\n\nFirst action.\nSecond action.");
   });
+
+  // 1.54 final review: drafting goes to the AI clean-up provider, which can be a cloud
+  // service. The page may say "nothing leaves your machine" only when it is local.
+  test("with a cloud clean-up service, the page says drafting leaves this computer", async ({ page }) => {
+    await installTauriMock(page, [], { tts_status: status(true), meeting_provider_is_local: false });
+    await open(page, "Audio briefs");
+    await expect(page.getByTestId("brief-draft-disclosure")).toContainText("Draft script sends the text to your AI clean-up service");
+    await expect(page.getByTestId("brief-privacy")).not.toContainText("nothing leaves your machine");
+  });
+
+  test("with a local clean-up model, the page says nothing leaves the machine", async ({ page }) => {
+    await installTauriMock(page, [], { tts_status: status(true), meeting_provider_is_local: true });
+    await open(page, "Audio briefs");
+    await expect(page.getByTestId("brief-privacy")).toContainText("On-device · nothing leaves your machine");
+    await expect(page.getByTestId("brief-draft-disclosure")).toHaveCount(0);
+  });
 });

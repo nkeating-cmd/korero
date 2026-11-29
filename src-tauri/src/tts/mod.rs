@@ -401,7 +401,8 @@ impl Kokoro {
                 return Err(format!("The voice {} is missing or damaged; download the voice model again.", v.label));
             }
             let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-            let floats: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            let (quads, _) = bytes.as_chunks::<4>();
+            let floats: Vec<f32> = quads.iter().map(|b| f32::from_le_bytes(*b)).collect();
             if floats.len() != VOICE_ROWS * STYLE_DIM {
                 return Err(format!("voice file {} has {} values", v.id, floats.len()));
             }
