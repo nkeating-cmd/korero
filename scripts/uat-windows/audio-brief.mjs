@@ -55,10 +55,9 @@ try {
   claim("Word: nested list keeps its level", md.includes("- Confirm the opening date\n  - Agree the media plan"));
   claim("Word: bold run and & entity survive", md.includes("**Weather is the main schedule risk.**") && md.includes("opening & within budget"));
   claim("Word: table becomes a Markdown table", md.includes("| Item | Status |\n| --- | --- |\n| Decking | Done |"));
+  // PDF is held out of 1.54 (D-018): refused with a way forward, never parsed.
   const pdf = await call("document_to_markdown", { path: join(FIX, "field-report.pdf") });
-  const pmd = pdf.ok ? pdf.data.markdown : "";
-  claim("PDF: a sentence wrapped across lines stays one paragraph", pdf.ok && pmd.includes("Tuesday morning. The inspection covered the yard"), pdf.error ?? "");
-  claim("PDF: the note says headings and tables come across as paragraphs", pdf.ok && pdf.data.notes.some((n) => n.startsWith("From a PDF")));
+  claim("a PDF is refused with a way forward", !pdf.ok && pdf.error.includes("PDF files can't be imported yet"), pdf.error ?? "converted");
   const missing = await call("document_to_markdown", { path: join(FIX, "does-not-exist.docx") });
   claim("a missing file is a clear error, not a crash", !missing.ok && /could not open/i.test(missing.error), missing.error ?? "");
   const legacy = await call("document_to_markdown", { path: join(FIX, "legacy.doc") });

@@ -33,7 +33,7 @@ import {
 /**
  * Kōrero (v1.22.0, rebuilt in 1.54): Audio briefs.
  *
- * 1 Source: paste text, or import a Word, PDF, text or Markdown file (turned
+ * 1 Source: paste text, or import a Word, text or Markdown file (turned
  *   into Markdown on this computer; it can be saved as a .md file).
  * 2 Script: a format (or your own instructions), a length and extra
  *   instructions; draft it with the AI clean-up model, or read the text as it is.
@@ -123,7 +123,7 @@ export const AudioBriefSettings: React.FC = () => {
           <div className="flex flex-wrap items-center gap-4">
             <button type="button" onClick={() => void s.importFile()} disabled={s.importing} className={quietBtn}>
               {s.importing ? <Loader2 size={14} className="animate-spin" /> : <FileUp size={14} />}
-              {s.importing ? "Converting…" : "Import a file (Word, PDF, text, Markdown)"}
+              {s.importing ? "Converting…" : "Import a file (Word, text, Markdown)"}
             </button>
             <button
               type="button"

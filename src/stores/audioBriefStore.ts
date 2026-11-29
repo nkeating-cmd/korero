@@ -250,7 +250,7 @@ export const useAudioBriefStore = create<AudioBriefState>((set, get) => {
     },
     setStyle: (v) => set({ style: v }),
 
-    // Kōrero 1.54 (D-018): pick a Word, PDF, text or Markdown file; it becomes
+    // Kōrero 1.54 (D-018): pick a Word, text or Markdown file; it becomes
     // Markdown in the Source box, on this computer.
     importFile: async () => {
       if (get().importing) return;
@@ -259,9 +259,8 @@ export const useAudioBriefStore = create<AudioBriefState>((set, get) => {
         multiple: false,
         directory: false,
         filters: [
-          { name: "Documents", extensions: ["docx", "pdf", "md", "markdown", "txt"] },
+          { name: "Documents", extensions: ["docx", "md", "markdown", "txt"] },
           { name: "Word", extensions: ["docx"] },
-          { name: "PDF", extensions: ["pdf"] },
           { name: "Text or Markdown", extensions: ["md", "markdown", "txt"] },
         ],
       });

@@ -1,12 +1,13 @@
-//! Kōrero 1.54 (D-018, Proposed): a Word, PDF, text or Markdown file to Markdown,
+//! Kōrero 1.54 (D-018, Proposed): a Word, text or Markdown file to Markdown,
 //! on this computer, for Audio briefs (and anything else that wants the text).
 //!
 //! - Word (.docx): read `word/document.xml` from the zip (`zip`, reading only, with
 //!   a size cap so a zip bomb cannot fill memory) and walk it with `quick-xml`:
 //!   headings (by style or outline level), bold and italic, bullet lists with
 //!   their level, tables, line breaks and tabs.
-//! - PDF: `pdf-extract` gives the text layer; lines are joined back into
-//!   paragraphs. A scanned PDF has no text layer and says so.
+//! - PDF: held out of 1.54 (Nic, 29 Nov 2026). The PDF library decompresses
+//!   streams without a limit, and an out-of-memory abort cannot be caught in
+//!   process; PDF returns when it is converted in a separate, limited process.
 //! - Text and Markdown: read as UTF-8.
 //!
 //! The user picks the file; nothing is written and nothing leaves the computer.
@@ -36,7 +37,7 @@ const MAX_TABLE_ROWS: usize = 20_000;
 pub struct ImportedDocument {
     /// The file name, without the folder.
     pub name: String,
-    /// "docx", "pdf", "txt" or "md".
+    /// "docx", "txt" or "md".
     pub kind: String,
     pub markdown: String,
     pub words: u32,
@@ -69,10 +70,7 @@ pub(crate) fn convert_path(path: &Path) -> Result<ImportedDocument, String> {
             let (md, n) = docx_to_markdown(&bytes)?;
             ("docx", md, n)
         }
-        "pdf" => {
-            let (md, n) = pdf_to_markdown(&bytes)?;
-            ("pdf", md, n)
-        }
+        "pdf" => return Err("PDF files can't be imported yet. Save it as a Word document, or copy the text and paste it here.".to_string()),
         "md" | "markdown" => ("md", text_of(&bytes), Vec::new()),
         "txt" | "text" => ("txt", text_of(&bytes), Vec::new()),
         "doc" => {
@@ -80,7 +78,7 @@ pub(crate) fn convert_path(path: &Path) -> Result<ImportedDocument, String> {
         }
         other => {
             return Err(format!(
-                "Kōrero cannot read .{other} files yet. It reads Word (.docx), PDF, text and Markdown."
+                "Kōrero cannot read .{other} files yet. It reads Word (.docx), text and Markdown."
             ))
         }
     };
@@ -90,10 +88,7 @@ pub(crate) fn convert_path(path: &Path) -> Result<ImportedDocument, String> {
     }
     let markdown = markdown.trim().to_string();
     if markdown.is_empty() {
-        return Err(match kind {
-            "pdf" => "This PDF has no text Kōrero can read. It may be a scan (pictures of pages); it needs OCR first.".to_string(),
-            _ => format!("{name} has no text in it."),
-        });
+        return Err(format!("{name} has no text in it."));
     }
     let words = markdown.split_whitespace().count() as u32;
     Ok(ImportedDocument { name, kind: kind.to_string(), markdown, words, notes })
@@ -428,115 +423,6 @@ fn table_markdown(rows: &[Vec<String>], budget: usize) -> Option<String> {
     Some(out.join("\n"))
 }
 
-// ---------------------------------------------------------------------------
-// PDF
-
-fn pdf_to_markdown(bytes: &[u8]) -> Result<(String, Vec<String>), String> {
-    // pdf-extract can panic on unusual files; a bad PDF must not take Kōrero down.
-    let owned = bytes.to_vec();
-    let pages = std::panic::catch_unwind(move || pdf_extract::extract_text_from_mem_by_pages(&owned))
-        .map_err(|_| "Kōrero could not read this PDF (its structure is unusual). Try saving it again as a PDF, or export it to Word.".to_string())?
-        .map_err(|e| {
-            let m = e.to_string();
-            if m.to_ascii_lowercase().contains("encrypt") || m.to_ascii_lowercase().contains("password") {
-                "This PDF is protected by a password, so Kōrero cannot read it.".to_string()
-            } else {
-                format!("Kōrero could not read this PDF: {m}")
-            }
-        })?;
-    let page_count = pages.len();
-    let mut paras: Vec<String> = Vec::new();
-    for page in &pages {
-        paras.extend(pdf_page_paragraphs(page));
-    }
-    let md = paras.join("\n\n");
-    let mut notes = vec!["From a PDF: headings and tables come across as plain paragraphs.".to_string()];
-    let words = md.split_whitespace().count();
-    if page_count > 0 && words < page_count * 5 {
-        notes.push(format!(
-            "Only {words} words came out of {page_count} page(s). Some pages may be scans (pictures of text), which need OCR first."
-        ));
-    }
-    Ok((md, notes))
-}
-
-const BULLETS: [char; 7] = ['•', '◦', '▪', '‣', '–', '·', '●'];
-
-/// Rebuild paragraphs from a page's text lines: blank lines end a paragraph, a
-/// hyphen at a line end joins the word, a bullet starts a list item.
-pub(crate) fn pdf_page_paragraphs(page: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let flush = |cur: &mut String, out: &mut Vec<String>| {
-        let t = cur.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !t.is_empty() {
-            out.push(t);
-        }
-        cur.clear();
-    };
-    for raw in page.replace('\r', "").replace('\u{c}', "\n\n").lines() {
-        let line = raw.trim();
-        if line.is_empty() {
-            flush(&mut cur, &mut out);
-            continue;
-        }
-        let bullet = line.starts_with(BULLETS) || line.starts_with("- ") || line.starts_with("* ");
-        if bullet {
-            flush(&mut cur, &mut out);
-            let rest = line.trim_start_matches(|c: char| BULLETS.contains(&c) || c == '-' || c == '*').trim();
-            cur.push_str("- ");
-            cur.push_str(rest);
-            continue;
-        }
-        if cur.ends_with('-') && !cur.ends_with(" -") {
-            cur.pop();
-            cur.push_str(line);
-        } else {
-            if !cur.is_empty() {
-                cur.push(' ');
-            }
-            cur.push_str(line);
-        }
-    }
-    flush(&mut cur, &mut out);
-    // Consecutive list items read better as one block. Some PDFs put a blank line
-    // after every wrapped line, so a "paragraph" that starts in lower case after one
-    // with no closing punctuation is the same sentence, and is joined back.
-    let mut merged: Vec<String> = Vec::new();
-    for p in out {
-        match merged.last_mut() {
-            Some(last) if p.starts_with("- ") && last.lines().last().map(|l| l.starts_with("- ")).unwrap_or(false) => {
-                last.push('\n');
-                last.push_str(&p);
-            }
-            Some(last) if continues_sentence(last, &p) => {
-                if last.ends_with('-') && !last.ends_with(" -") {
-                    last.pop();
-                } else {
-                    last.push(' ');
-                }
-                last.push_str(&p);
-            }
-            _ => merged.push(p),
-        }
-    }
-    merged
-}
-
-/// True when `next` carries on the sentence `prev` broke off: `prev` is not a list
-/// item and does not end in closing punctuation, and `next` starts in lower case.
-fn continues_sentence(prev: &str, next: &str) -> bool {
-    if prev.starts_with("- ") || next.starts_with("- ") {
-        return false;
-    }
-    let ends_open = prev
-        .chars()
-        .last()
-        .is_some_and(|c| !matches!(c, '.' | '!' | '?' | ':' | ';' | '"' | '”' | ')' | '’'));
-    let starts_lower = next.chars().next().is_some_and(char::is_lowercase);
-    ends_open && starts_lower
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,28 +476,6 @@ mod tests {
     }
 
     #[test]
-    fn pdf_lines_become_paragraphs_and_lists() {
-        let page = "Quarterly review of the pro-\ngramme, held in Wellington.\nIt went well.\n\n• First point\n• Second point\n\nClosing line.";
-        let p = pdf_page_paragraphs(page);
-        assert_eq!(p[0], "Quarterly review of the programme, held in Wellington. It went well.");
-        assert_eq!(p[1], "- First point\n- Second point");
-        assert_eq!(p[2], "Closing line.");
-    }
-
-    #[test]
-    fn pdf_wrapped_lines_split_by_blank_lines_are_joined() {
-        // What a browser-printed PDF gave on 29 Nov: a blank line after every wrapped line.
-        let page = "Field Report\n\nThe inspection was carried out on a quiet Tuesday morning. The\n\ninspection covered the yard and found the site in good order.\n\nFindings\n\nReplace the filter within a fortnight, then re-inspect at the next\n\nquarterly visit.\n\nNext co-\n\noperative step.";
-        let p = pdf_page_paragraphs(page);
-        assert_eq!(p[0], "Field Report");
-        assert_eq!(p[1], "The inspection was carried out on a quiet Tuesday morning. The inspection covered the yard and found the site in good order.");
-        assert_eq!(p[2], "Findings");
-        assert_eq!(p[3], "Replace the filter within a fortnight, then re-inspect at the next quarterly visit.");
-        assert_eq!(p[4], "Next cooperative step.");
-        assert_eq!(p.len(), 5, "{p:?}");
-    }
-
-    #[test]
     fn a_crafted_word_table_cannot_blow_up_memory() {
         // Review finding (29 Nov): one row of 50,000 cells then 50,000 empty rows used to be
         // padded to 2.5 billion cells. Now it is cut while converting, with a note.
@@ -638,12 +502,6 @@ mod tests {
     }
 
     #[test]
-    fn junk_pdf_is_an_error_not_a_panic() {
-        assert!(pdf_to_markdown(b"%PDF-1.7 nonsense").is_err());
-        assert!(pdf_to_markdown(b"").is_err());
-    }
-
-    #[test]
     fn unsupported_and_missing_files_say_so() {
         let dir = std::env::temp_dir().join("korero-doc-test");
         let _ = std::fs::create_dir_all(&dir);
@@ -656,5 +514,9 @@ mod tests {
         assert_eq!(d.markdown, "# Hi\nthere");
         assert_eq!(d.words, 3);
         assert!(convert_path(&dir.join("missing.pdf")).is_err());
+        // PDF is held out of 1.54: refused with a way forward, never parsed.
+        let pdf = dir.join("c.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7 not parsed").unwrap();
+        assert!(convert_path(&pdf).unwrap_err().starts_with("PDF files can't be imported yet"));
     }
 }

@@ -1576,7 +1576,7 @@ export type ImportedDocument = {
  */
 name: string; 
 /**
- * "docx", "pdf", "txt" or "md".
+ * "docx", "txt" or "md".
  */
 kind: string; markdown: string; words: number; 
 /**

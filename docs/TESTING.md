@@ -108,12 +108,13 @@ Running it where Playwright's pinned Chromium is not installed:
     briefs and from a meeting's notes, then delete the model and see Render disabled with its reason. The
     comparison renders (`C:\dev\korero-builds\plan-1.54-tts\bakeoff\`) are for Nic's blind listening.
 12. **Documents to Markdown and the Audio briefs page (1.54).** Rust tests convert a Word body (headings, bold,
-    nested lists, a table, entities), a real .docx zip, PDF line joining, and refuse junk without panicking; the
+    nested lists, a table, entities), a real .docx zip, crafted tables and long files cut while converting, a PDF
+    refused (held out of 1.54), and refuse junk without panicking; the
     browser check covers the voice section, your own instructions in the prompt, and an import read as it is.
-    By hand: import a real Word file and a real PDF from your own documents, check the Markdown, save it, and
+    By hand: import a real Word file from your own documents, check the Markdown, save it, and
     render it with *Use the text as it is*.
     Real build: `node scripts/uat-windows/audio-brief.mjs` against a portable copy (launch.ps1) that has a
-    Kokoro model in its Data folder: 18 claims (Word and PDF to Markdown, refusals, preview WAV, playback
+    Kokoro model in its Data folder: 17 claims (Word to Markdown, PDF and .doc refused, preview WAV, playback
     through the asset protocol, the page's sections, formats, voice gallery, the privacy line against
     `meeting_provider_is_local`, Markdown symbols not spoken, no CSP blocks). Exit 0, 1 or 2. 29 Nov: 1.53.94
     passed 18/18 (exit 0); 1.53.93, which lacks the privacy line, failed 2 claims (exit 1).

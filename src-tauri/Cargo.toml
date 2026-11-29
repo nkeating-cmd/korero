@@ -116,7 +116,6 @@ misaki-rs = { version = "=0.11.0", default-features = false }
 # deflate only; quick-xml 0.42 (past the 0.38 DoS advisories) walks their XML.
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2"] }
 quick-xml = "=0.42.0"
-pdf-extract = "=0.12.1"
 knf-rs = "=0.3.2"
 rustfft = "6.4.0"
 strsim = "0.11.0"
