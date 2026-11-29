@@ -77,6 +77,21 @@ export const spokenMinutes = (script: string): number =>
   Math.max(0.1, Math.round((scriptWords(script) / 150) * 10) / 10);
 
 /**
+ * Remove HTML-like tags. One pass can leave a tag behind from nested input such as
+ * `<scr<script>ipt>`, so repeat until nothing changes, then drop stray brackets: the result
+ * is spoken, never rendered, and speech needs no angle brackets (CodeQL, PR #34).
+ */
+function stripTags(text: string): string {
+  let out = text;
+  let before: string;
+  do {
+    before = out;
+    out = out.replace(/<[^<>]*>/g, "");
+  } while (out !== before);
+  return out.replace(/[<>]/g, "");
+}
+
+/**
  * Markdown (an imported document, or notes) made ready to read aloud as it is:
  * symbols out, headings and list items end with a full stop so the voice pauses,
  * table rows read as comma-separated cells, links keep their words.
@@ -110,9 +125,8 @@ export function markdownToSpeech(md: string): string {
       .replace(/^([-*+]|\d+[.)])\s+/, "")
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-      .replace(/https?:\/\/\S+/g, "")
-      .replace(/<[^>]+>/g, "")
-      .replace(/[<>]/g, "") // stray or nested brackets (CodeQL, PR #34): spoken text never needs them
+      .replace(/https?:\/\/\S+/g, "");
+    line = stripTags(line)
       .replace(/(\*\*|__|\*|_|`|~~)/g, "")
       .replace(/\\\|/g, "|")
       .replace(/\s+/g, " ")
