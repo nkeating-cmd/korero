@@ -100,8 +100,11 @@ try {
     local.data === true || (await page.getByTestId("brief-draft-disclosure").count()) === 1);
   const fmt = page.getByTestId("brief-format");
   await fmt.getByRole("button").first().click();
-  const execOpt = await page.getByText("Executive summary", { exact: true }).count();
-  const ownOpt = await page.getByText("Your own instructions", { exact: true }).count();
+  // Wait for the list to open (1.53.96 run: counted before it had, a flaky FAIL).
+  const listOpen = await page.getByText("Your own instructions", { exact: true }).last()
+    .waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false);
+  const execOpt = listOpen ? await page.getByText("Executive summary", { exact: true }).count() : 0;
+  const ownOpt = listOpen ? 1 : 0;
   await page.keyboard.press("Escape");
   claim("the formats include Executive summary and your own instructions", execOpt > 0 && ownOpt > 0);
   const voice = page.getByTestId("brief-voice");
