@@ -112,6 +112,11 @@ Running it where Playwright's pinned Chromium is not installed:
     browser check covers the voice section, your own instructions in the prompt, and an import read as it is.
     By hand: import a real Word file and a real PDF from your own documents, check the Markdown, save it, and
     render it with *Use the text as it is*.
+    Real build: `node scripts/uat-windows/audio-brief.mjs` against a portable copy (launch.ps1) that has a
+    Kokoro model in its Data folder: 16 claims (Word and PDF to Markdown, refusals, preview WAV, playback
+    through the asset protocol, the page's sections, formats, voice gallery, the privacy line against
+    `meeting_provider_is_local`, Markdown symbols not spoken, no CSP blocks). Exit 0, 1 or 2. Seen failing
+    on 1.53.92 (playback blocked) on 29 Nov.
 
 ## Local AI (1.49): by hand on Windows
 

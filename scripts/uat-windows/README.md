@@ -18,4 +18,8 @@ Drives the real build on a Windows laptop without touching the installed Kōrero
 Not isolated: API keys are in the Windows credential store, shared with the installed app. Do
 not clear a key in the test build.
 
+Checks with an exit code (0 pass, 1 a claim failed, 2 harness): `learning.mjs` (1.52, edits the test
+copy's history) and `audio-brief.mjs` (1.54; writes WAVs in the test copy's Data and one temporary
+WAV in Downloads, removed at the end; fixtures in `fixtures\`, all invented).
+
 Run on legion-26 on 18 Nov 2026: see `docs/TESTING.md`, "Local AI (1.49)".
