@@ -98,6 +98,8 @@ test("markdownToSpeech reads headings, lists, tables and links as plain sentence
   const s = markdownToSpeech(md);
   expect(s).toContain("Programme review.");
   expect(s).toContain("Harbour Rescue Trust confirmed $42,500 for training.");
+  // Nested tags cannot leave a tag behind (CodeQL, PR #34).
+  expect(markdownToSpeech("Before <scr<script>ipt>alert(1)</script> after")).not.toMatch(/[<>]/);
   expect(s).toContain("First action.\nDetail.");
   expect(s).toContain("Owner, Due.\nMere | Tuhoe, 28 Feb.");
   expect(s).not.toContain("code is skipped");

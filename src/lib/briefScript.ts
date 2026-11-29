@@ -112,6 +112,7 @@ export function markdownToSpeech(md: string): string {
       .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
       .replace(/https?:\/\/\S+/g, "")
       .replace(/<[^>]+>/g, "")
+      .replace(/[<>]/g, "") // stray or nested brackets (CodeQL, PR #34): spoken text never needs them
       .replace(/(\*\*|__|\*|_|`|~~)/g, "")
       .replace(/\\\|/g, "|")
       .replace(/\s+/g, " ")

@@ -657,13 +657,20 @@ pub async fn tts_download_model(app: AppHandle, model_id: String) -> Result<TtsS
     Ok(status(&app))
 }
 
+fn download_in_progress() -> bool {
+    DOWNLOADING.lock().map(|b| b.is_some()).unwrap_or(true)
+}
+
 /// Delete a Kokoro model file. The shared tokenizer and voices go when no model is left.
 #[tauri::command]
 #[specta::specta]
 pub fn tts_delete_model(app: AppHandle, model_id: String) -> Result<TtsStatus, String> {
     let def = model_def(&model_id).ok_or_else(|| format!("Unknown voice model: {model_id}"))?;
-    if DOWNLOADING.lock().map(|b| b.as_deref() == Some(model_id.as_str())).unwrap_or(false) {
-        return Err("Wait for the download to finish first.".to_string());
+    // Code review of PR #34: any download, not only this model's. The tokenizer and voices are
+    // shared, and a model still downloading is only a .partial, so deleting the last finished
+    // model would remove files the running download had already fetched.
+    if download_in_progress() {
+        return Err("Wait for the voice model download to finish first.".to_string());
     }
     if let Ok(mut l) = LOADED.lock() {
         if l.as_ref().map(|k| k.model_id == def.id).unwrap_or(false) {

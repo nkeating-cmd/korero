@@ -238,6 +238,10 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
     let mut cut_table = false;
     let mut built = 0usize;
     let mut cut_doc = false;
+    // A text box's paragraphs sit inside a run of an outer paragraph; the outer one waits here.
+    let mut outer: Vec<Para> = Vec::new();
+    // Depth inside mc:Fallback, the older copy Word saves of every text box and shape.
+    let mut fallback = 0usize;
 
     loop {
         if built > MAX_BUILD_BYTES {
@@ -245,14 +249,34 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
             break;
         }
         let ev = reader.read_event().map_err(|e| format!("The Word document could not be read: {e}"))?;
+        // Read mc:Choice and skip the mc:Fallback copy, so a text box's text is not repeated.
+        if fallback > 0 {
+            match &ev {
+                Event::Start(e) if e.local_name().as_ref() == "Fallback" => fallback += 1,
+                Event::End(e) if e.local_name().as_ref() == "Fallback" => fallback -= 1,
+                Event::Eof => break,
+                _ => {}
+            }
+            continue;
+        }
+        if let Event::Start(e) = &ev {
+            if e.local_name().as_ref() == "Fallback" {
+                fallback = 1;
+                continue;
+            }
+        }
         let empty = matches!(ev, Event::Empty(_));
         match ev {
             Event::Start(e) | Event::Empty(e) => {
                 let name = e.local_name();
                 match name.as_ref() {
-                    "p" => {
+                    "p" if !empty => {
+                        if let Some(o) = para.take() {
+                            outer.push(o);
+                        }
                         para = Some(Para::default());
                     }
+                    "p" => {} // an empty <w:p/> holds nothing
                     "pStyle" => {
                         if let (Some(p), Some(v)) = (para.as_mut(), attr(&e, "w:val")) {
                             p.style = v;
@@ -348,6 +372,8 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
                             }
                         }
                     }
+                    // Back to the paragraph a text box sat in, if any.
+                    para = outer.pop();
                 }
                 "tc" if table_depth == 1 => {
                     if let (Some(c), Some(row)) = (cell.take(), rows.last_mut()) {
@@ -473,6 +499,21 @@ mod tests {
         }
         let (md, _) = docx_to_markdown(buf.get_ref()).unwrap();
         assert!(md.contains("# Programme review"));
+    }
+
+    #[test]
+    fn a_text_box_keeps_its_paragraph_and_is_read_once() {
+        // Code review of PR #34: the box's inner paragraph used to replace the outer one, the rest
+        // of the sentence was dropped, and the mc:Fallback copy repeated the box text.
+        let xml = r#"<w:document xmlns:w="w" xmlns:mc="mc" xmlns:wps="wps" xmlns:v="v"><w:body>
+<w:p><w:r><w:t xml:space="preserve">Budget: </w:t></w:r><w:r><mc:AlternateContent><mc:Choice><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>Approved</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:t>Approved</w:t></w:r></w:p></w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r><w:r><w:t xml:space="preserve"> confirmed for training.</w:t></w:r></w:p>
+<w:p/><w:p><w:r><w:t>Next paragraph.</w:t></w:r></w:p>
+</w:body></w:document>"#;
+        let (md, notes) = word_xml_to_markdown(xml).unwrap();
+        assert_eq!(md.matches("Approved").count(), 1, "{md}");
+        assert!(md.contains("Budget:") && md.contains("confirmed for training."), "{md}");
+        assert!(md.contains("Next paragraph."), "{md}");
+        assert!(notes.iter().any(|n| n.starts_with("1 picture")), "{notes:?}");
     }
 
     #[test]

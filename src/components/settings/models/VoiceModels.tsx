@@ -203,7 +203,13 @@ export const VoiceModels: React.FC = () => {
                       </button>
                     )}
                     {m.downloaded && (
-                      <button type="button" className="kx-btn kx-btn-ghost kx-btn-sm" onClick={() => void remove(m)}>
+                      <button
+                        type="button"
+                        className="kx-btn kx-btn-ghost kx-btn-sm"
+                        disabled={!!downloading}
+                        title={downloading ? "Wait for the download to finish" : undefined}
+                        onClick={() => void remove(m)}
+                      >
                         <Trash2 size={13} /> Delete
                       </button>
                     )}
