@@ -81,7 +81,7 @@ test("markdownToSpeech reads headings, lists, tables and links as plain sentence
   const md = [
     "# Programme review",
     "",
-    "Fire and Emergency confirmed **$42,500** for [training](https://example.com/x).",
+    "Harbour Rescue Trust confirmed **$42,500** for [training](https://example.com/x).",
     "",
     "- First action",
     "  - *Detail*",
@@ -97,7 +97,7 @@ test("markdownToSpeech reads headings, lists, tables and links as plain sentence
   ].join("\n");
   const s = markdownToSpeech(md);
   expect(s).toContain("Programme review.");
-  expect(s).toContain("Fire and Emergency confirmed $42,500 for training.");
+  expect(s).toContain("Harbour Rescue Trust confirmed $42,500 for training.");
   expect(s).toContain("First action.\nDetail.");
   expect(s).toContain("Owner, Due.\nMere | Tuhoe, 28 Feb.");
   expect(s).not.toContain("code is skipped");

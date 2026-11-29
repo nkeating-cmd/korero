@@ -687,7 +687,7 @@ pub fn tts_delete_model(app: AppHandle, model_id: String) -> Result<TtsStatus, S
 #[specta::specta]
 pub async fn tts_preview(app: AppHandle, voice: Option<String>, text: Option<String>) -> Result<RenderReport, String> {
     let text = text.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
-        "Kia ora. Here is your audio brief. Fire and Emergency confirmed the budget of four point two million dollars, and the next meeting is on Thursday the fourth of December.".to_string()
+        "Kia ora. Here is your audio brief. Harbour Rescue Trust confirmed the budget of four point two million dollars, and the next meeting is on Thursday the fourth of December.".to_string()
     });
     render_native(&app, &text, voice.as_deref(), None, "audio-brief-preview").await
 }

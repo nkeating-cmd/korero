@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn sentences_keep_every_word() {
-        let t = "Fire and Emergency met on Tuesday. The budget is $4.2 million!\nNext steps: confirm the date… then report.";
+        let t = "Harbour Rescue Trust met on Tuesday. The budget is $4.2 million!\nNext steps: confirm the date… then report.";
         let parts = sentences(t);
         assert_eq!(parts.len(), 4, "{parts:?}");
         let rejoined: Vec<&str> = parts.iter().flat_map(|p| p.split_whitespace()).collect();
@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn known_words_come_from_the_dictionary() {
-        let p = phonemize("Fire and Emergency met on Tuesday.", true).unwrap();
+        let p = phonemize("Harbour Rescue Trust met on Tuesday.", true).unwrap();
         assert!(!p.is_empty());
         assert!(!p.contains('❓'), "{p}");
         // Numbers are said, not dropped.

@@ -430,7 +430,7 @@ mod tests {
     const W: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
 <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Programme review</w:t></w:r></w:p>
-<w:p><w:r><w:t xml:space="preserve">Fire and Emergency confirmed </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>$42,500</w:t></w:r><w:r><w:t xml:space="preserve"> for training &amp; support.</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Harbour Rescue Trust confirmed </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>$42,500</w:t></w:r><w:r><w:t xml:space="preserve"> for training &amp; support.</w:t></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First action</w:t></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>Detail</w:t></w:r></w:p>
 <w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>Not bold</w:t></w:r><w:r><w:tab/><w:t>after tab</w:t></w:r></w:p>
@@ -444,7 +444,7 @@ mod tests {
     fn word_xml_becomes_markdown() {
         let (md, notes) = word_xml_to_markdown(W).unwrap();
         assert!(md.starts_with("# Programme review\n\n"), "{md}");
-        assert!(md.contains("Fire and Emergency confirmed **$42,500** for training & support."), "{md}");
+        assert!(md.contains("Harbour Rescue Trust confirmed **$42,500** for training & support."), "{md}");
         assert!(md.contains("- First action\n  - *Detail*"), "{md}");
         assert!(md.contains("Not bold after tab"), "{md}");
         assert!(md.contains("| Owner | Due |\n| --- | --- |\n| Mere \\| Tuhoe | 28 Feb |"), "{md}");
