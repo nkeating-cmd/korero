@@ -584,6 +584,7 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             settings::set_tts_engine_dir, // Kōrero 1.44: voice engine folder (Models)
             meeting::meeting_dirs_info,
             meeting::meeting_export_transcript_to,
+            meeting::meeting_save_audio_brief_to, // Kōrero 1.54.1 (audit F2)
             meeting::meeting_move_recordings,
             show_main_window_command,
             commands::cancel_operation,
@@ -706,6 +707,28 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             helpers::clamshell::is_laptop,
         ])
         .events(collect_events![managers::history::HistoryUpdatePayload,])
+}
+
+/// Kōrero (1.54.1, audit F2): whether the main window may show `url`. Only
+/// Kōrero's own origin is allowed: `tauri://localhost` (macOS, Linux) or
+/// `http(s)://tauri.localhost` (Windows), plus the dev server in `tauri dev`.
+/// Every other `*.localhost` host is refused, the asset protocol
+/// (`asset.localhost`) above all: a page loaded from there would run with the
+/// app's command surface.
+fn is_app_origin(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
+    if let Some(dev) = dev_url {
+        if url.scheme() == dev.scheme()
+            && url.host_str() == dev.host_str()
+            && url.port_or_known_default() == dev.port_or_known_default()
+        {
+            return true;
+        }
+    }
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" => url.host_str() == Some("tauri.localhost") && url.port().is_none(),
+        _ => false,
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -890,6 +913,14 @@ pub fn run(cli_args: CliArgs) {
             // removes the precondition instead of the bug, and stays correct
             // after the eventual bump. Links in rendered markdown are routed
             // through the opener plugin, never through navigation.
+            // Kōrero (1.54.1, audit F2): the guard allowed every *.localhost
+            // host, which let a link load a page from the asset protocol. It
+            // now allows only the app's own origin (see `is_app_origin`).
+            let dev_url = if tauri::is_dev() {
+                app.config().build.dev_url.clone()
+            } else {
+                None
+            };
             let mut win_builder =
                 tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("/".into()))
                     .title("Kōrero")
@@ -897,14 +928,8 @@ pub fn run(cli_args: CliArgs) {
                     .min_inner_size(720.0, 560.0)
                     .resizable(true)
                     .maximizable(true)
-                    .on_navigation(|url| {
-                        let allowed = match url.scheme() {
-                            "tauri" => true,
-                            "http" | "https" => url
-                                .host_str()
-                                .is_some_and(|h| h == "localhost" || h.ends_with(".localhost")),
-                            _ => false,
-                        };
+                    .on_navigation(move |url| {
+                        let allowed = is_app_origin(url, dev_url.as_ref());
                         if !allowed {
                             log::warn!("blocked navigation to non-local origin: {}", url);
                         }
@@ -1158,4 +1183,56 @@ pub fn run(cli_args: CliArgs) {
             }
             let _ = (app, event); // suppress unused warnings on non-macOS
         });
+}
+
+#[cfg(test)]
+mod navigation_guard_tests {
+    use super::is_app_origin;
+
+    fn u(s: &str) -> tauri::Url {
+        tauri::Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn allows_only_the_app_origin() {
+        for ok in [
+            "tauri://localhost/",
+            "tauri://localhost/settings",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+        ] {
+            assert!(is_app_origin(&u(ok), None), "{ok} should be allowed");
+        }
+    }
+
+    #[test]
+    fn refuses_other_localhost_hosts_and_schemes() {
+        for bad in [
+            "http://asset.localhost/C%3A%5CUsers%5Cx%5CDownloads%5Cpage.html",
+            "https://asset.localhost/x.html",
+            "asset://localhost/x.html",
+            "http://ipc.localhost/plugin",
+            "http://evil.localhost/",
+            "http://localhost:1420/",
+            "http://tauri.localhost:8080/",
+            "tauri://evil/",
+            "https://example.com/",
+            "file:///C:/x.html",
+            "data:text/html,hi",
+            "about:blank",
+        ] {
+            assert!(!is_app_origin(&u(bad), None), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn allows_the_dev_server_only_when_given() {
+        let dev = u("http://localhost:1420");
+        let with_dev = |s: &str| is_app_origin(&u(s), Some(&dev));
+        assert!(with_dev("http://localhost:1420/"));
+        assert!(with_dev("http://localhost:1420/settings"));
+        assert!(!with_dev("http://localhost:1421/"));
+        assert!(!with_dev("http://asset.localhost/x.html"));
+        assert!(!is_app_origin(&u("http://localhost:1420/"), None));
+    }
 }

@@ -1633,6 +1633,67 @@ pub async fn meeting_export_transcript_to(
     Ok(p.to_string_lossy().to_string())
 }
 
+/// Kōrero (1.54.1, audit F2): which audio extension a brief file has, if it is
+/// one of Kōrero's own rendered briefs: an `audio-brief-*.mp3` or `.wav` that
+/// sits directly in one of `roots`. `src` and `roots` must be canonical.
+fn audio_brief_ext(src: &std::path::Path, roots: &[PathBuf]) -> Option<&'static str> {
+    let parent = src.parent()?;
+    if !roots.iter().any(|r| r.as_path() == parent) {
+        return None;
+    }
+    if !src.file_name()?.to_str()?.starts_with("audio-brief-") {
+        return None;
+    }
+    match src.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mp3" => Some("mp3"),
+        "wav" => Some("wav"),
+        _ => None,
+    }
+}
+
+/// Kōrero (1.54.1, audit F2): save a rendered audio brief to a path the user
+/// chose in a Save-As dialog. This replaces the `<a download>` links, which
+/// worked by navigating the main window to the asset protocol, something the
+/// navigation guard now refuses. It copies only Kōrero's own briefs (see
+/// `audio_brief_ext`), so it cannot be used to copy any other file. The dialog
+/// is the consent for the destination, as for transcript exports.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_save_audio_brief_to(
+    app: AppHandle,
+    source: String,
+    path: String,
+) -> Result<String, String> {
+    let src = PathBuf::from(source.trim())
+        .canonicalize()
+        .map_err(|e| format!("The audio brief was not found: {e}"))?;
+    let roots: Vec<PathBuf> = recording_scan_roots(&app)
+        .iter()
+        .filter_map(|d| d.canonicalize().ok())
+        .collect();
+    let ext = audio_brief_ext(&src, &roots)
+        .ok_or_else(|| "Refusing to copy a file that is not a Kōrero audio brief.".to_string())?;
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("No destination chosen.".to_string());
+    }
+    let mut dest = PathBuf::from(trimmed);
+    if dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+        != Some(ext)
+    {
+        dest.set_extension(ext);
+    }
+    if dest.canonicalize().is_ok_and(|d| d == src) {
+        return Ok(dest.to_string_lossy().to_string());
+    }
+    std::fs::copy(&src, &dest).map_err(|e| format!("Failed to save the audio brief: {e}"))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
 /// Kōrero (v1.24.0, paths): the effective storage folders, JSON-encoded (keeps
 /// the bindings pre-seed to a plain Result<String,String> — same pragmatic
 /// shape as meetings_store_load): { recordingDir, recordingIsCustom,
@@ -3544,6 +3605,45 @@ mod korero_143_vram_tests {
             false,
             false
         ));
+    }
+}
+
+#[cfg(test)]
+mod audio_brief_save_tests {
+    use super::audio_brief_ext;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("korero-f2-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn accepts_only_korero_briefs_directly_in_a_meetings_folder() {
+        let root = temp_dir("root");
+        let other = temp_dir("other");
+        let roots = vec![root.clone()];
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+
+        let ext = |p: PathBuf| audio_brief_ext(&p, &roots);
+
+        assert_eq!(ext(root.join("audio-brief-1.mp3")), Some("mp3"));
+        assert_eq!(ext(root.join("audio-brief-2.WAV")), Some("wav"));
+        assert_eq!(ext(root.join("audio-brief-preview-3.wav")), Some("wav"));
+        // Not a brief, wrong extension, a sub-folder, or another folder.
+        assert_eq!(ext(root.join("meeting-1-you.wav")), None);
+        assert_eq!(ext(root.join("audio-brief-1.txt")), None);
+        assert_eq!(ext(root.join("audio-brief-1")), None);
+        assert_eq!(ext(sub.join("audio-brief-1.mp3")), None);
+        assert_eq!(ext(other.join("audio-brief-1.mp3")), None);
+        assert_eq!(audio_brief_ext(&root.join("audio-brief-1.mp3"), &[]), None);
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&other);
     }
 }
 

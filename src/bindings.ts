@@ -351,6 +351,14 @@ async meetingExportTranscriptTo(path: string, content: string) : Promise<Result<
     else return { status: "error", error: e  as any };
 }
 },
+async meetingSaveAudioBriefTo(source: string, path: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_save_audio_brief_to", { source, path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async meetingMoveRecordings() : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_move_recordings") };
