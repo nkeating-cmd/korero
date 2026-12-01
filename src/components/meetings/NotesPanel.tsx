@@ -23,6 +23,7 @@ import { Dropdown } from "../ui/Dropdown";
 import type { MeetingsController } from "../settings/meetings/useMeetingsController";
 import { notesAreStale, notesCoverPart, wordCount } from "./model";
 import { useTtsStore, renderBlockedReason } from "@/stores/ttsStore";
+import { saveAudioBrief } from "@/lib/saveAudioBrief";
 
 /**
  * Kōrero 1.42: the notes tab — the deliverable. The notes lead on a reading
@@ -195,9 +196,16 @@ export const NotesPanel: React.FC<{ c: MeetingsController }> = ({ c }) => {
             <div className="kx-card p-3 flex flex-col gap-2">
               <audio controls src={c.briefUrl} className="w-full" />
               <div className="flex gap-2">
-                <a href={c.briefUrl} download={c.briefPath?.toLowerCase().endsWith(".wav") ? "audio-brief.wav" : "audio-brief.mp3"} className="kx-btn kx-btn-quiet kx-btn-sm">
-                  <Download size={13} /> Download
-                </a>
+                {c.briefPath && (
+                  <button
+                    type="button"
+                    className="kx-btn kx-btn-quiet kx-btn-sm"
+                    onClick={() => void saveAudioBrief(c.briefPath as string)}
+                    title="Save a copy of the audio brief"
+                  >
+                    <Download size={13} /> Download
+                  </button>
+                )}
                 {c.briefPath && (
                   <button
                     type="button"

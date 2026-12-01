@@ -21,6 +21,7 @@ import { useNav } from "@/stores/navStore";
 import { commands } from "@/bindings";
 import { useTtsStore, renderBlockedReason } from "@/stores/ttsStore";
 import { scriptWords, spokenMinutes, MAX_BRIEF_WORDS } from "@/lib/briefScript";
+import { saveAudioBrief } from "@/lib/saveAudioBrief";
 import {
   useAudioBriefStore,
   TEMPLATES,
@@ -414,13 +415,16 @@ export const AudioBriefSettings: React.FC = () => {
           </div>
           <audio controls src={audioUrl} className="w-full" />
           <div className="flex items-center gap-3 text-xs text-text-muted">
-            <a
-              href={audioUrl}
-              download={s.audioPath?.toLowerCase().endsWith(".wav") ? "audio-brief.wav" : "audio-brief.mp3"}
-              className="inline-flex items-center gap-1 transition-colors hover:text-aurora-cyan"
-            >
-              <Download size={13} /> Download
-            </a>
+            {s.audioPath && (
+              <button
+                type="button"
+                onClick={() => void saveAudioBrief(s.audioPath as string)}
+                className="inline-flex items-center gap-1 transition-colors hover:text-aurora-cyan"
+                title="Save a copy of the audio brief"
+              >
+                <Download size={13} /> Download
+              </button>
+            )}
             {s.audioPath && (
               <button
                 type="button"
