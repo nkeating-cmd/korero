@@ -11,8 +11,20 @@
 //! as the discovery surface; `install_update` does the one-click install.
 //! The fork-safety property is preserved: both the notify check AND the
 //! updater endpoint only ever see the fork repo, never upstream Handy.
+//!
+//! Kōrero 1.55: AUTO-INSTALL WHEN IDLE. The toast alone left machines behind:
+//! it shows for 15 s once per start, so a missed toast meant no update until
+//! the next restart (yoga-26 sat on a 20 Nov build until 3 Dec). Now
+//! `spawn_auto_update` checks at start and every 6 hours, downloads and
+//! verifies a signed update straight away, and installs it only once Kōrero
+//! is idle (no dictation, meeting, notes, local-AI download) AND nobody has
+//! touched the keyboard or mouse for 10 minutes. After the restart the app
+//! says which version it moved to. The "Check for updates" setting turns this
+//! off; the portable edition never installs by itself.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 /// Kōrero (v1.18.0): one-click update install, called from the update toast.
@@ -125,4 +137,290 @@ fn is_newer(latest: &str, current: &str) -> bool {
         }
     }
     false
+}
+
+// ---------------------------------------------------------------------------
+// Kōrero 1.55: silent auto-install when idle.
+// ---------------------------------------------------------------------------
+
+/// How often a running Kōrero looks for a new release after the first check.
+const RECHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often a downloaded update looks again for an idle moment.
+const IDLE_POLL: Duration = Duration::from_secs(30);
+/// Quiet time (no Kōrero work, no keyboard or mouse) before installing.
+const DEFAULT_IDLE: Duration = Duration::from_secs(10 * 60);
+/// First check: after the notify check, off the startup path.
+const FIRST_CHECK_AFTER: Duration = Duration::from_secs(60);
+/// Written just before installing, read after the restart.
+const MARKER_FILE: &str = "auto-update.json";
+
+/// Long-running work that a restart would lose (meeting transcription,
+/// notes, audio briefs). Held through `BusyGuard`.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+/// Hold one of these for the length of any job a restart would cut short.
+/// The auto-updater never installs while one is alive.
+pub struct BusyGuard(());
+
+impl BusyGuard {
+    pub fn new() -> Self {
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        BusyGuard(())
+    }
+}
+
+impl Default for BusyGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct UpdateMarker {
+    from: String,
+    to: String,
+}
+
+#[derive(Serialize, Clone)]
+struct Updated {
+    from: String,
+    version: String,
+}
+
+/// Quiet time needed before installing. `KORERO_UPDATE_IDLE_SECS` shortens it
+/// for testing an update end to end; it is never set in normal use.
+fn idle_needed() -> Duration {
+    std::env::var("KORERO_UPDATE_IDLE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(DEFAULT_IDLE)
+}
+
+/// True while Kōrero is doing something a restart would interrupt.
+fn app_busy(app: &AppHandle) -> bool {
+    BUSY.load(Ordering::SeqCst) > 0
+        || crate::meeting::is_meeting_active()
+        || crate::commands::audio::is_recording(app.clone())
+        || crate::local_runtime::is_installing()
+        || crate::commands::ollama::is_pull_active()
+}
+
+/// How long since the last keyboard or mouse input anywhere on the computer.
+/// `None` where the platform can't say; the app-quiet timer then decides alone.
+#[cfg(windows)]
+fn user_idle_for() -> Option<Duration> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `info` is a properly sized, initialised LASTINPUTINFO.
+    let ok = unsafe { GetLastInputInfo(&mut info) };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: no arguments; reads the system tick count.
+    let now = unsafe { GetTickCount() };
+    // Both wrap at ~49.7 days; wrapping_sub keeps the difference right.
+    Some(Duration::from_millis(u64::from(
+        now.wrapping_sub(info.dwTime),
+    )))
+}
+
+#[cfg(not(windows))]
+fn user_idle_for() -> Option<Duration> {
+    None
+}
+
+/// The install decision, kept pure so it can be tested.
+fn ready_to_install(
+    busy: bool,
+    app_quiet: Duration,
+    user_idle: Option<Duration>,
+    needed: Duration,
+) -> bool {
+    !busy && app_quiet >= needed && user_idle.is_none_or(|idle| idle >= needed)
+}
+
+fn marker_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    crate::portable::app_data_dir(app)
+        .ok()
+        .map(|d| d.join(MARKER_FILE))
+}
+
+/// After a restart: if the last run installed an update, say so once.
+fn announce_completed_update(app: &AppHandle) {
+    let Some(path) = marker_path(app) else { return };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&path);
+    let Ok(marker) = serde_json::from_str::<UpdateMarker>(&text) else {
+        return;
+    };
+    let current = env!("CARGO_PKG_VERSION");
+    if marker.to == current {
+        log::info!("Auto-update completed: v{} -> v{current}", marker.from);
+        let _ = app.emit(
+            "korero://updated",
+            Updated {
+                from: marker.from,
+                version: current.to_string(),
+            },
+        );
+    } else {
+        log::warn!(
+            "Auto-update to v{} did not take: still running v{current}",
+            marker.to
+        );
+    }
+}
+
+fn updates_wanted(app: &AppHandle) -> bool {
+    crate::settings::get_settings(app).update_checks_enabled && !crate::portable::is_portable()
+}
+
+/// Spawned from setup next to `spawn_update_check`. Never blocks startup and
+/// never surfaces an error: a failed round simply waits for the next one.
+pub fn spawn_auto_update(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        announce_completed_update(&app);
+        tokio::time::sleep(FIRST_CHECK_AFTER).await;
+        loop {
+            if updates_wanted(&app) {
+                if let Err(e) = auto_update_round(&app).await {
+                    log::warn!("Auto-update: {e}");
+                }
+            }
+            tokio::time::sleep(RECHECK_EVERY).await;
+        }
+    });
+}
+
+/// One round: check, download and verify, wait for an idle moment, install.
+/// On Windows `install` hands over to the installer and this process exits;
+/// the installer starts the new version.
+async fn auto_update_round(app: &AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let updater = app.updater().map_err(|e| format!("updater init: {e}"))?;
+    let Some(update) = updater.check().await.map_err(|e| format!("check: {e}"))? else {
+        log::debug!("Auto-update: up to date");
+        return Ok(());
+    };
+    let from = env!("CARGO_PKG_VERSION").to_string();
+    let to = update.version.clone();
+    log::info!("Auto-update: v{to} found (running v{from}); downloading");
+
+    // `download` verifies the minisign signature against the pubkey in
+    // tauri.conf.json and fails on a mismatch, so nothing unsigned installs.
+    let bytes = update
+        .download(|_chunk, _total| {}, || {})
+        .await
+        .map_err(|e| format!("download: {e}"))?;
+    log::info!("Auto-update: v{to} downloaded and verified; waiting until idle");
+
+    let needed = idle_needed();
+    let mut quiet_since = Instant::now();
+    loop {
+        if !updates_wanted(app) {
+            log::info!("Auto-update: turned off while waiting; v{to} not installed");
+            return Ok(());
+        }
+        let busy = app_busy(app);
+        if busy {
+            quiet_since = Instant::now();
+        }
+        if ready_to_install(busy, quiet_since.elapsed(), user_idle_for(), needed) {
+            break;
+        }
+        tokio::time::sleep(IDLE_POLL).await;
+    }
+
+    if let Some(path) = marker_path(app) {
+        let marker = UpdateMarker {
+            from: from.clone(),
+            to: to.clone(),
+        };
+        if let Ok(json) = serde_json::to_string(&marker) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+    log::info!("Auto-update: idle; installing v{to} (from v{from})");
+    update.install(bytes).map_err(|e| format!("install: {e}"))?;
+    // Reached on platforms where install doesn't exit the process.
+    app.restart();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEN_MIN: Duration = Duration::from_secs(600);
+
+    #[test]
+    fn installs_only_when_quiet_long_enough() {
+        assert!(ready_to_install(false, TEN_MIN, Some(TEN_MIN), TEN_MIN));
+        assert!(!ready_to_install(
+            false,
+            TEN_MIN - Duration::from_secs(1),
+            Some(TEN_MIN),
+            TEN_MIN
+        ));
+    }
+
+    #[test]
+    fn never_installs_while_busy() {
+        assert!(!ready_to_install(
+            true,
+            TEN_MIN * 6,
+            Some(TEN_MIN * 6),
+            TEN_MIN
+        ));
+    }
+
+    #[test]
+    fn waits_for_the_person_to_step_away() {
+        assert!(!ready_to_install(
+            false,
+            TEN_MIN,
+            Some(Duration::from_secs(30)),
+            TEN_MIN
+        ));
+    }
+
+    #[test]
+    fn unknown_user_idle_falls_back_to_app_quiet() {
+        assert!(ready_to_install(false, TEN_MIN, None, TEN_MIN));
+    }
+
+    #[test]
+    fn busy_guard_counts_and_releases() {
+        let before = BUSY.load(Ordering::SeqCst);
+        {
+            let _a = BusyGuard::new();
+            let _b = BusyGuard::new();
+            assert_eq!(BUSY.load(Ordering::SeqCst), before + 2);
+        }
+        assert_eq!(BUSY.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn marker_round_trips() {
+        let m = UpdateMarker {
+            from: "1.54.0".into(),
+            to: "1.55.0".into(),
+        };
+        let back: UpdateMarker = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back, m);
+    }
 }

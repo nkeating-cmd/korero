@@ -46,6 +46,12 @@ pub const CANCELLED: &str = "Download cancelled.";
 static APP: OnceCell<AppHandle> = OnceCell::new();
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// Kōrero 1.55: true while Kōrero's own local AI is downloading or installing.
+/// The auto-updater waits for this to finish before restarting the app.
+pub(crate) fn is_installing() -> bool {
+    INSTALLING.load(Ordering::SeqCst)
+}
 static CHILD: Lazy<Mutex<Option<Running>>> = Lazy::new(|| Mutex::new(None));
 
 /// The runtime Kōrero started: the process, the folder it runs from, and

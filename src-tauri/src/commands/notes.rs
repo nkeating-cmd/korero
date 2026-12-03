@@ -117,6 +117,8 @@ pub async fn note_post_process(
     prompt: String,
     model: Option<String>,
 ) -> Result<String, String> {
+    // Kōrero 1.55: no auto-update restart while this runs.
+    let _busy = crate::update_check::BusyGuard::new();
     let settings = crate::settings::get_settings(&app);
     let provider = settings
         .active_post_process_provider()
