@@ -599,6 +599,7 @@
     "checkingUpdates": "Checking for updates...",
     "updateAvailable": "Update available: {{version}}",
     "updateAvailableShort": "Update available",
+    "autoUpdated": "Kōrero updated itself to v{{version}}",
     "upToDate": "Up to date",
     "downloadUpdate": "Download update",
     "restart": "Restart",
