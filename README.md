@@ -7,7 +7,7 @@
 <!-- TODO(Nic): add a 20-second demo GIF here, recorded from a scripted conversation (no client names or real meetings):
 ![Kōrero recording a call and writing the notes](docs/demo.gif) -->
 
-Most AI note-takers send every word of a meeting to a cloud service, often overseas, and many join the call as a bot. Kōrero does the listening, the transcript and the speaker labels on your own laptop, so it suits conversations you would not paste into a website.
+Many AI note-takers send every word of a meeting to a cloud service, often overseas, and some join the call as a bot. Kōrero does the listening, the transcript and the speaker labels on your own laptop, so it suits conversations you would not paste into a website.
 
 ## Who it is for
 
@@ -18,11 +18,11 @@ Most AI note-takers send every word of a meeting to a cloud service, often overs
 ## What it does
 
 - **Dictate anywhere.** Press a shortcut, speak, and the text appears where your cursor is, in any app.
-- **Meetings without a bot.** Record both sides of a Teams, Zoom or Google Meet call, or everyone around a table. When you stop, Kōrero rebuilds the transcript, labels the speakers and writes the notes.
+- **Meetings without a bot.** Record both sides of a Teams, Zoom or Google Meet call, or everyone around a table. When you stop, Kōrero rebuilds the transcript, labels the speakers and writes the notes. Check the speaker labels before you rely on them: in testing, about a fifth of the speech was missed or given to the wrong speaker.
 - **A crash doesn't lose a meeting.** Audio is written to disk as you record, and can be transcribed again at any time.
 - **AI that stays home.** Notes and clean-up can run on your own computer. Kōrero checks your hardware, suggests a model that fits, and downloads and tests it in one step. Cloud AI is optional, off until you turn it on, and labelled wherever text would leave your computer.
 - **Learns your words.** Correct a misheard name twice and Kōrero gets it right from then on. What it learns stays on your computer.
-- **Written for Aotearoa.** New Zealand English by default, and te reo Māori with its macrons. Search finds _whānau_ when you type "whanau".
+- **Written for Aotearoa.** New Zealand English by default. Common te reo Māori words and place names get their macrons, on your computer, without AI. Search finds _whānau_ when you type "whanau".
 - **Audio briefs.** Turn notes or a document into a short spoken summary, read aloud on your own computer.
 
 The [full feature list](docs/FEATURES.md) covers every option, with the version it arrived in.
@@ -39,7 +39,19 @@ The [full feature list](docs/FEATURES.md) covers every option, with the version 
 
 No telemetry, no account, no sign-in. A diagnostics report is sent only when you press the button, and holds settings and timings, never what you said.
 
+**Tell people you are recording.** Kōrero makes no sound and shows nothing to the other people on a call. Let them know, and follow your organisation's rules on recording.
+
 Kōrero has not been independently certified against any government security standard. If your organisation needs that, the source is open for your security team to review.
+
+## For IT, security and privacy teams
+
+- **Where data lives:** recordings, transcripts, notes and settings stay in the user's Windows profile (`%APPDATA%\com.kyt.korero`), unless the user picks another folder for recordings. Nothing is stored in a cloud account, because there isn't one.
+- **Network use:** speech-model downloads (from Handy's model host, checked against SHA-256 hashes), speaker, voice and local-AI downloads (from Hugging Face and pinned release files), the update check against GitHub Releases, and, only if a user turns it on, the cloud AI provider they choose.
+- **Updates:** installed only when the update's signature matches the public key built into the app.
+- **Silent install:** the installer accepts `/S` for an unattended per-user install.
+- **Source:** all of it is here, under the MIT licence. Third-party components and model licences are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+The Privacy Commissioner advises a privacy impact assessment before an organisation starts using an AI tool ([guidance](https://privacy.org.nz/news/statements-media-releases/ai-tools-and-the-privacy-act-commissioner-issues-new-guidance)). The points above are the facts that assessment will ask for.
 
 ## Install
 
