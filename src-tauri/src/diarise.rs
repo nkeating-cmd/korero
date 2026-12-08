@@ -87,6 +87,12 @@ pub(crate) fn model_ok(path: &Path, m: &ModelFile) -> bool {
 /// Download one model into `dir` unless a verified copy is already there. Writes to
 /// `<name>.partial` and renames only after the size and hash match, so a cut-off or
 /// substituted download never becomes a model.
+///
+/// Kōrero 1.55: a slow link no longer fails at a fixed 10 minutes. The limit is
+/// now on a STALL (no bytes for `STALL_LIMIT`), a dropped connection is retried
+/// up to `ATTEMPTS` times, and each retry resumes from the bytes already on disk
+/// with an HTTP Range request. The pinned size and SHA-256 still decide whether
+/// the file becomes a model: a resumed file is hashed in full, old bytes and new.
 pub(crate) async fn ensure_model(
     dir: &Path,
     m: &ModelFile,
@@ -98,59 +104,159 @@ pub(crate) async fn ensure_model(
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let partial = dir.join(format!("{}.partial", m.name));
-    let _ = std::fs::remove_file(&partial);
     // Review M3: a stalled connection must not hold the one job slot until restart.
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(600))
+        .read_timeout(STALL_LIMIT)
+        .timeout(TOTAL_LIMIT)
         .build()
         .map_err(|e| format!("Could not start the download of {}: {e}", m.name))?;
-    let fetched = async {
-        let resp = client
-            .get(m.url)
-            .send()
-            .await
-            .map_err(|e| format!("Could not download {}: {e}", m.name))?;
-        if !resp.status().is_success() {
-            return Err(format!("Could not download {}: HTTP {}", m.name, resp.status()));
-        }
-        let mut file = std::fs::File::create(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
-        let mut hasher = Sha256::new();
-        let (mut done, mut last_pct, mut stream) = (0u64, u64::MAX, resp.bytes_stream());
-        use futures_util::StreamExt;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| format!("Download of {} failed: {e}", m.name))?;
-            done += chunk.len() as u64;
-            if done > m.bytes {
-                return Err(format!("{} is larger than expected; download refused.", m.name));
+    let mut last_err = String::new();
+    for attempt in 1..=ATTEMPTS {
+        match fetch_once(&client, m, &partial, &mut progress).await {
+            Ok(()) => {
+                std::fs::rename(&partial, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+                return Ok(path);
             }
-            hasher.update(&chunk);
-            file.write_all(&chunk).map_err(|e| format!("{}: {e}", partial.display()))?;
-            // Review L12: one event per percent, not one per network chunk.
-            let pct = done * 100 / m.bytes.max(1);
-            if pct != last_pct {
-                last_pct = pct;
-                progress(done, m.bytes);
+            Err(Fetch::Fatal(err)) => {
+                // Wrong size or checksum, or a local file error: start clean next time.
+                let _ = std::fs::remove_file(&partial);
+                return Err(err);
+            }
+            Err(Fetch::Retry(err)) => {
+                log::warn!("diarise: download of {} attempt {attempt}/{ATTEMPTS} failed: {err}", m.name);
+                last_err = err;
+                if attempt < ATTEMPTS {
+                    tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+                }
             }
         }
-        file.flush().map_err(|e| format!("{}: {e}", partial.display()))?;
-        let got = format!("{:x}", hasher.finalize());
-        if done != m.bytes || got != m.sha256 {
-            return Err(format!(
-                "{} did not match its pinned size and checksum; it was discarded.",
-                m.name
-            ));
+    }
+    // The bytes so far stay in `.partial`, so the next try picks up from there.
+    Err(last_err)
+}
+
+/// A download stops when no bytes arrive for this long.
+const STALL_LIMIT: Duration = Duration::from_secs(60);
+/// A ceiling on one attempt, so a trickle cannot hold the job slot for ever.
+const TOTAL_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+/// Attempts per download; each one resumes where the last stopped.
+const ATTEMPTS: u32 = 3;
+
+enum Fetch {
+    /// The network failed: keep the partial file and try again.
+    Retry(String),
+    /// The file is wrong, or the disk refused it: discard and stop.
+    Fatal(String),
+}
+
+/// How many bytes of `partial` to keep, given what is on disk and the expected
+/// size. Anything at or over the expected size cannot be resumed.
+fn resume_offset(on_disk: u64, expected: u64) -> u64 {
+    if on_disk < expected {
+        on_disk
+    } else {
+        0
+    }
+}
+
+async fn fetch_once(
+    client: &reqwest::Client,
+    m: &ModelFile,
+    partial: &Path,
+    progress: &mut impl FnMut(u64, u64),
+) -> Result<(), Fetch> {
+    use futures_util::StreamExt;
+    let on_disk = partial.metadata().map(|md| md.len()).unwrap_or(0);
+    let mut from = resume_offset(on_disk, m.bytes);
+    let mut req = client.get(m.url);
+    if from > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| Fetch::Retry(format!("Could not download {}: {e}", m.name)))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let _ = std::fs::remove_file(partial);
+        return Err(Fetch::Retry(format!("Could not resume {}; starting again.", m.name)));
+    }
+    if !status.is_success() {
+        let msg = format!("Could not download {}: HTTP {status}", m.name);
+        return Err(if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            Fetch::Retry(msg)
+        } else {
+            Fetch::Fatal(msg)
+        });
+    }
+    // A server that ignores Range sends the whole file (200): start from zero.
+    if status != reqwest::StatusCode::PARTIAL_CONTENT {
+        from = 0;
+    }
+    let fatal = |e: std::io::Error| Fetch::Fatal(format!("{}: {e}", partial.display()));
+    let mut hasher = Sha256::new();
+    let mut file = if from > 0 {
+        // Hash what is already there, so the final check covers the whole file.
+        let mut existing = std::fs::File::open(partial).map_err(fatal)?;
+        let mut kept = std::io::Read::take(&mut existing, from);
+        std::io::copy(&mut kept, &mut HashWriter(&mut hasher)).map_err(fatal)?;
+        let f = std::fs::OpenOptions::new().write(true).open(partial).map_err(fatal)?;
+        f.set_len(from).map_err(fatal)?;
+        let mut f = f;
+        std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(from)).map_err(fatal)?;
+        f
+    } else {
+        std::fs::File::create(partial).map_err(fatal)?
+    };
+    let (mut done, mut last_pct, mut stream) = (from, u64::MAX, resp.bytes_stream());
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = file.flush();
+                return Err(Fetch::Retry(format!("Download of {} failed: {e}", m.name)));
+            }
+        };
+        done += chunk.len() as u64;
+        if done > m.bytes {
+            return Err(Fetch::Fatal(format!("{} is larger than expected; download refused.", m.name)));
         }
+        hasher.update(&chunk);
+        file.write_all(&chunk).map_err(fatal)?;
+        // Review L12: one event per percent, not one per network chunk.
+        let pct = done * 100 / m.bytes.max(1);
+        if pct != last_pct {
+            last_pct = pct;
+            progress(done, m.bytes);
+        }
+    }
+    file.flush().map_err(fatal)?;
+    if done < m.bytes {
+        // The stream ended early without an error: resume next attempt.
+        return Err(Fetch::Retry(format!("Download of {} stopped early.", m.name)));
+    }
+    let got = format!("{:x}", hasher.finalize());
+    if done != m.bytes || got != m.sha256 {
+        return Err(Fetch::Fatal(format!(
+            "{} did not match its pinned size and checksum; it was discarded.",
+            m.name
+        )));
+    }
+    Ok(())
+}
+
+/// Feeds bytes read from disk into the hash.
+struct HashWriter<'a>(&'a mut Sha256);
+
+impl std::io::Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
-    .await;
-    // Review L6: never leave a partial file behind, whatever failed.
-    if let Err(err) = fetched {
-        let _ = std::fs::remove_file(&partial);
-        return Err(err);
-    }
-    std::fs::rename(&partial, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path)
 }
 
 // ---------------------------------------------------------------------------
@@ -1831,5 +1937,109 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod download_resume_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    #[test]
+    fn resume_offset_keeps_only_a_short_partial() {
+        assert_eq!(resume_offset(0, 100), 0);
+        assert_eq!(resume_offset(40, 100), 40);
+        assert_eq!(resume_offset(100, 100), 0);
+        assert_eq!(resume_offset(150, 100), 0);
+    }
+
+    /// A tiny server: the first request is cut off halfway; later requests
+    /// honour `Range`. Returns the URL and the Range headers it saw.
+    fn flaky_server(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model.onnx", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut range = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if line.to_ascii_lowercase().starts_with("range:") {
+                        range = line.trim().to_string();
+                    }
+                }
+                seen2.lock().unwrap().push(range.clone());
+                let from: usize = range
+                    .split('=')
+                    .nth(1)
+                    .and_then(|r| r.trim_end_matches('-').parse().ok())
+                    .unwrap_or(0);
+                if n == 0 {
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body[..body.len() / 2]);
+                    // Drop the connection mid-body.
+                    continue;
+                }
+                let rest = &body[from..];
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\n\r\n",
+                    rest.len(),
+                    from,
+                    body.len() - 1,
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(rest);
+                let _ = stream.flush();
+                let mut sink = Vec::new();
+                let _ = stream.read_to_end(&mut sink);
+            }
+        });
+        (url, seen)
+    }
+
+    #[test]
+    fn a_cut_download_resumes_and_is_verified_whole() {
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let sha = format!("{:x}", Sha256::digest(&body));
+        let (url, seen) = flaky_server(body.clone());
+        let m = ModelFile {
+            name: "model.onnx",
+            url: Box::leak(url.into_boxed_str()),
+            sha256: Box::leak(sha.into_boxed_str()),
+            bytes: body.len() as u64,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = tauri::async_runtime::block_on(ensure_model(dir.path(), &m, |_, _| {})).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        assert!(!dir.path().join("model.onnx.partial").exists());
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0], "", "the first request asks for the whole file");
+        assert_eq!(seen[1], format!("range: bytes={}-", body.len() / 2));
+    }
+
+    #[test]
+    fn a_wrong_checksum_is_discarded_not_resumed() {
+        let body = vec![7u8; 50_000];
+        let (url, _) = flaky_server(body.clone());
+        let m = ModelFile {
+            name: "bad.onnx",
+            url: Box::leak(url.into_boxed_str()),
+            sha256: "0000",
+            bytes: body.len() as u64,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let err = tauri::async_runtime::block_on(ensure_model(dir.path(), &m, |_, _| {})).unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+        assert!(!dir.path().join("bad.onnx.partial").exists());
+        assert!(!dir.path().join("bad.onnx").exists());
     }
 }
