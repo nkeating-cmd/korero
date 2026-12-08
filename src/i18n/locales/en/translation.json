@@ -316,10 +316,15 @@
       },
       "background": {
         "title": "Background",
-        "description": "Plain is the quiet dark background. Gradient adds a soft Kōrero-blue glow behind the window. Cards and text look the same either way. Applies to this computer only.",
+        "description": "Plain is the quiet dark background. The others add a soft, still glow behind the window. Cards and text look the same whichever you pick. Applies to this computer only.",
         "options": {
           "plain": "Plain",
-          "gradient": "Gradient"
+          "gradient": "Kōrero blue",
+          "midnight": "Midnight",
+          "aurora": "Aurora",
+          "dusk": "Dusk",
+          "ember": "Ember",
+          "grid": "Neon grid"
         }
       },
       "clipboardHandling": {

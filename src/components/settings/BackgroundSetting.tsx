@@ -2,23 +2,29 @@ import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Dropdown } from "../ui/Dropdown";
 import { SettingContainer } from "../ui/SettingContainer";
-import { readBackground, setBackground, type Background } from "@/lib/background";
+import {
+  BACKGROUNDS,
+  isBackground,
+  readBackground,
+  setBackground,
+  type Background,
+} from "@/lib/background";
 
 interface BackgroundSettingProps {
   descriptionMode?: "inline" | "tooltip";
   grouped?: boolean;
 }
 
-/** Kōrero 1.55: plain or gradient window background (this computer only). */
+/** Kōrero window background: plain or a static preset (this computer only). */
 export const BackgroundSetting: React.FC<BackgroundSettingProps> = React.memo(
   ({ descriptionMode = "tooltip", grouped = false }) => {
     const { t } = useTranslation();
     const [bg, setBg] = useState<Background>(readBackground);
 
-    const options = [
-      { value: "plain", label: t("settings.advanced.background.options.plain") },
-      { value: "gradient", label: t("settings.advanced.background.options.gradient") },
-    ];
+    const options = BACKGROUNDS.map((value) => ({
+      value,
+      label: t(`settings.advanced.background.options.${value}`),
+    }));
 
     return (
       <SettingContainer
@@ -31,7 +37,7 @@ export const BackgroundSetting: React.FC<BackgroundSettingProps> = React.memo(
           options={options}
           selectedValue={bg}
           onSelect={(value) => {
-            const next = value === "gradient" ? "gradient" : "plain";
+            const next = isBackground(value) ? value : "plain";
             setBackground(next);
             setBg(next);
           }}
