@@ -256,7 +256,7 @@ export const extra = {
   get_default_settings: settings,
   get_current_model: "parakeet-tdt-0.6b-v3",
   get_available_models: [speech],
-  "plugin:app|version": "1.54.1",
+  "plugin:app|version": "1.55.0",
   ollama_status: { installed: true, running: true, exe_path: null },
   local_ai_runtime_status: {
     supported: true,

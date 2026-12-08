@@ -4,6 +4,17 @@ The full feature list, grouped by area, with the version each feature arrived in
 
 Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This page lists what Kōrero adds.
 
+## The trust release (v1.55)
+
+- **Local AI by default.** New installs use Ollama on this computer for notes and clean-up. Existing settings are kept, and a cloud provider still has to be chosen on purpose.
+- **Updates install themselves when idle.** Kōrero checks at start-up and every 6 hours, downloads and verifies a signed update straight away, and installs it only once nothing is running (no dictation, meeting, notes or download) and nobody has touched the keyboard or mouse for 10 minutes. After the restart it says which version it moved to. IT can turn the silent install off machine-wide with the DWORD `DisableAutoInstall` = 1 under `HKLM\SOFTWARE\Policies\KYT\Korero`; the notice and the Install button stay.
+- **The installer waits for Kōrero to close** instead of failing when the app is running.
+- **No plain-text copy of API keys.** The backup left behind when keys moved to Windows Credential Manager (`settings_store.pre-keychain.json.bak`) is deleted once every key in it is safely stored there.
+- **A faster first clean-up.** The first dictation after start-up no longer loads the clean-up model twice.
+- **Resumable downloads.** Speaker and voice model downloads pick up where they stopped.
+- **A new look.** Neon edges, and seven backgrounds in Settings → Advanced → Background.
+- **Security housekeeping.** The updater's unused zip support is removed, dependencies are updated, and [SECURITY.md](../SECURITY.md) explains how to report a problem privately.
+
 ## Meetings — record both sides of a call (v1.13–1.14), or everyone in the room (v1.45)
 
 - **Meetings name themselves** (v1.47). A meeting you did not name is named by its topic once its notes are written, with its date: _Budget forecast and hiring · 12 Nov 2026_. The name comes from the notes, using the same model that wrote them. A name you typed is never replaced. Older meetings have a _Suggest a title_ button.
