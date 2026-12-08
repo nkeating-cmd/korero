@@ -351,8 +351,12 @@ export const useMeetingsController = () => {
   // Debounced save, through the bridge's single FIFO queue.
   useEffect(() => {
     if (!storeReady) return;
-    const payload = JSON.stringify(meetings);
+    // Kōrero 1.56: the library is serialised once the edits pause, not on every
+    // change. It is one document holding every transcript (megabytes after a
+    // few months), so serialising it for changes that the timer then discards
+    // was wasted work on the UI thread.
     const t = window.setTimeout(() => {
+      const payload = JSON.stringify(meetings);
       void meetingsBridge.save(payload).then((r) => {
         if (!r.ok) toast.error(`Couldn't save meetings: ${r.error}`);
         else lastSavedRef.current = payload;
