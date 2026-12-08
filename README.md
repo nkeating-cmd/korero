@@ -4,8 +4,7 @@
 
 [**Download for Windows**](https://github.com/nkeating-cmd/korero/releases/latest) · [Everything it does](docs/FEATURES.md) · [What's new](https://github.com/nkeating-cmd/korero/releases) · Free and open source (MIT) · Made in Aotearoa New Zealand
 
-<!-- TODO(Nic): add a 20-second demo GIF here, recorded from a scripted conversation (no client names or real meetings):
-![Kōrero recording a call and writing the notes](docs/demo.gif) -->
+![Kōrero recording a call live, then showing the transcript by speaker and the notes it wrote](docs/media/demo.gif)
 
 Many AI note-takers send every word of a meeting to a cloud service, often overseas, and some join the call as a bot. Kōrero does the listening, the transcript and the speaker labels on your own laptop, so it suits conversations you would not paste into a website.
 
@@ -26,6 +25,19 @@ Many AI note-takers send every word of a meeting to a cloud service, often overs
 - **Audio briefs.** Turn notes or a document into a short spoken summary, read aloud on your own computer.
 
 The [full feature list](docs/FEATURES.md) covers every option, with the version it arrived in.
+
+## See it
+
+|                                                                                            |                                                                                      |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| ![A finished call: the transcript by speaker, beside the notes](docs/media/transcript.png) | ![Recording a call: both sides' levels and the live transcript](docs/media/live.png) |
+| **After the call.** The transcript by speaker, named, beside the notes.                    | **During the call.** Both sides heard and transcribed as you go.                     |
+| ![Today: start a call, a note or an import, and see what's ready](docs/media/today.png)    | ![Search: "whanau" finds "whānau"](docs/media/search.png)                            |
+| **Today.** Everything checked and ready, with your shortcuts.                              | **Search everything.** Macrons optional.                                             |
+| ![Dictation history, cleaned up](docs/media/history.png)                                   | ![Local AI chosen to fit the computer, and checked](docs/media/cleanup.png)          |
+| **Dictation history.** Every dictation, tidied, with the audio.                            | **Local AI.** A model that fits your computer, checked in one click.                 |
+
+Screens from Kōrero 1.54 with invented demo data.
 
 ## What stays on your computer
 
