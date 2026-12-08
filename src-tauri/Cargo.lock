@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "korero"
-version = "1.54.1"
+version = "1.55.0"
 dependencies = [
  "anyhow",
  "chrono",
