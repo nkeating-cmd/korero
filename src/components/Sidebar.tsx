@@ -144,7 +144,7 @@ export const Sidebar: React.FC = () => {
   return (
     <nav
       aria-label="Main"
-      className={`${collapsed ? "kx-nav-collapsed w-[64px]" : "w-[228px]"} shrink-0 h-full flex flex-col px-2.5 py-3 gap-px border-e border-[var(--kx-hairline-soft)] bg-[var(--kx-sidebar)] transition-[width] duration-150`}
+      className={`${collapsed ? "kx-nav-collapsed w-[64px]" : "w-[228px]"} shrink-0 h-full flex flex-col px-2.5 py-3 gap-px border-e border-[var(--kx-hairline-soft)] bg-[var(--kx-sidebar)] kx-sidebar-surface transition-[width] duration-150`}
     >
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col gap-px">
         {GROUPS.map((g, gi) => {

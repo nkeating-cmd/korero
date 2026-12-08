@@ -1,37 +1,34 @@
 ---
-name: Bug Report
-about: Create a report to help us improve Handy
-title: "[BUG] "
+name: Bug report
+about: Something in Kōrero doesn't work as it should
+title: "[Bug] "
 labels: ["bug"]
 assignees: ""
 ---
 
-## Before You Submit
+<!-- Please search the existing issues first: someone may have reported it already.
+     Don't include meeting content, transcripts or anything confidential. -->
 
-**Please search [existing issues](https://github.com/cjpais/Handy/issues) to avoid duplicates.** Your bug may already be reported! Right now it's just me maintaining this project so many issues can be overwhelming! Help me out by checking first.
+## What happened
 
-## Bug Description
+A clear description of what went wrong, and what you expected instead.
 
-A clear and concise description of what the bug is.
+## Steps to reproduce
 
-## System Information
+1.
+2.
+3.
 
-**App Version:**
+## Your setup
 
-<!-- You can find this in the app settings or about section -->
+**Kōrero version:** <!-- Settings → Help & about -->
 
-**Operating System:**
+**Windows version:** <!-- e.g. Windows 11 24H2 -->
 
-<!-- e.g., macOS 14.1, Windows 11, Ubuntu 22.04 -->
+**Speech model:** <!-- e.g. Parakeet V3 -->
 
-**CPU:**
-
-<!-- e.g., Apple M2, Intel i7-12700K, AMD Ryzen 7 5800X -->
-
-**GPU:**
-
-<!-- e.g., Apple M2 GPU, NVIDIA RTX 4080, AMD RX 6800 XT, Intel UHD Graphics -->
+**Managed work laptop?** <!-- yes / no; it helps with install and update problems -->
 
 ## Logs
 
-<!-- Please attach relevant logs to help us diagnose the issue. You can find the log directory by going to Settings > About in the app. -->
+<!-- Settings → Help & about shows where the log is. Attach it if you can, after checking it holds nothing confidential. -->

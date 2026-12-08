@@ -230,7 +230,8 @@ export const HelpSettings: React.FC = () => {
         </Guide>
         <Guide title="Provider and API key">
           <p>
-            Pick a provider and paste its API key (DeepSeek is the default).
+            A new install starts on Ollama (local), so nothing leaves this
+            computer until you pick a cloud provider and paste its API key.
             Keys are stored in your operating system keychain, never written to
             disk in plain text.
           </p>

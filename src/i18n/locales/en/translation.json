@@ -314,6 +314,14 @@
           "auto": "Auto (Recommended)"
         }
       },
+      "background": {
+        "title": "Background",
+        "description": "Plain is the quiet dark background. Gradient adds a soft Kōrero-blue glow behind the window. Cards and text look the same either way. Applies to this computer only.",
+        "options": {
+          "plain": "Plain",
+          "gradient": "Gradient"
+        }
+      },
       "clipboardHandling": {
         "title": "Clipboard handling",
         "description": "Don't Modify Clipboard preserves your current clipboard contents after transcription. Copy to Clipboard leaves the transcription result in your clipboard after pasting.",
