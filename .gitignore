@@ -24,3 +24,4 @@ playwright-report/
 # Python bytecode (scripts/cleanup-bakeoff.py)
 __pycache__/
 *.pyc
+.media/
