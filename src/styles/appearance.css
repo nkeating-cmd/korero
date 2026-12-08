@@ -1,0 +1,914 @@
+/* ===========================================================================
+   Kōrero 1.56: APPEARANCE (Settings → Appearance).
+   ---------------------------------------------------------------------------
+   Everything about how the window looks, read from four attributes on <html>
+   that src/lib/appearance.ts sets before first paint:
+
+     data-theme="dark|light"     the resolved mode (System resolves here too)
+     data-bg="<preset>"          absent for Plain
+     data-material="solid|glass" glass: translucent, lit-edge surfaces
+     data-neon="on|off"          the 1.55 lit blue edges
+
+   Loaded last (after App.css, kx.css and neon.css) and unlayered, so these
+   rules beat Tailwind's layers and the kx component layer alike.
+
+   LIGHT: the dark look is built from the kx tokens (kx.css) and the older
+   Tailwind theme tokens (App.css @theme). Light re-points both sets, then
+   fixes the handful of places that wrote a dark-only colour by hand. The
+   [data-theme="light"] block in App.css (v1.32 --k-* tokens) already exists
+   and is now finally switched on by the same attribute.
+   =========================================================================== */
+
+/* ---- Light: tokens --------------------------------------------------------- */
+html[data-theme="light"] {
+  --kx-ground: #f3f3f6;
+  --kx-sidebar: #ebebef;
+  --kx-surface: #ffffff;
+  --kx-raised: #f7f7f9;
+  --kx-raised-2: #ececf0;
+  --kx-hairline-soft: #e4e4e9;
+  --kx-hairline: #d9d9e0;
+  --kx-control: #c4c4cc;
+
+  --kx-ink: #1c1c1e;
+  --kx-ink-read: #2a2a2e;
+  --kx-ink-soft: #45454b;
+  --kx-ink-2: #6b6b72; /* 5.2:1 on white */
+
+  --kx-accent: #0b63ce; /* white text 5.7:1, as in dark */
+  --kx-accent-hover: #0a58b8;
+  --kx-accent-ink: #0b5cc4; /* 6.1:1 on white */
+  --kx-accent-bright: #0a84ff;
+  --kx-selected: #e4eefc;
+  --kx-selected-ink: #0b4a99;
+
+  --kx-ok: #1e8e43;
+  --kx-ok-quiet: #e6f5eb;
+  --kx-warn: #b86e00;
+  --kx-warn-quiet: #fdf4e3;
+  --kx-warn-border: #edcf8c;
+  --kx-warn-ink: #5f430f;
+  --kx-alert: #c4314b;
+  --kx-alert-quiet: #fdebee;
+  --kx-danger: #b02a3f;
+  --kx-danger-hover: #9c2437;
+  --kx-info-quiet: #ebf2fc;
+  --kx-info-border: #bcd3f0;
+  --kx-info-ink: #27466b;
+
+  /* The older Tailwind theme tokens (App.css @theme). */
+  --color-background: #f3f3f6;
+  --color-background-elev: #ffffff;
+  --color-glass-surface-thin: rgba(0, 0, 0, 0.025);
+  --color-glass-surface: rgba(0, 0, 0, 0.035);
+  --color-glass-surface-thick: rgba(0, 0, 0, 0.05);
+  --color-glass-surface-hover: rgba(0, 0, 0, 0.055);
+  --color-glass-surface-active: rgba(0, 0, 0, 0.08);
+  --color-glass-border: rgba(60, 60, 67, 0.14);
+  --color-glass-border-strong: rgba(60, 60, 67, 0.24);
+  --color-glass-accent-tint: rgba(11, 99, 206, 0.08);
+  --color-glass-accent-strong: rgba(11, 99, 206, 0.14);
+  --color-aurora-cyan: #0b63ce;
+  --color-aurora-purple: #0b63ce;
+  --color-aurora-pink: #0b63ce;
+  --color-aurora-magenta: #0b63ce;
+  --color-text: #1c1c1e;
+  --color-text-muted: rgba(60, 60, 67, 0.74);
+  --color-text-subtle: rgba(60, 60, 67, 0.52);
+  --color-text-stroke: rgba(0, 0, 0, 0.06);
+  --color-logo-primary: #0b63ce;
+  --color-logo-stroke: #ffffff;
+  --color-pill-warning: #a85f00;
+  --color-pill-urgent: #c4314b;
+  --color-pill-positive: #1e8e43;
+  --color-pill-info: #5b4bc4;
+
+  --shadow-e1:
+    0 1px 2px rgba(20, 20, 40, 0.06), 0 2px 8px rgba(20, 20, 40, 0.05);
+  --shadow-e2:
+    0 2px 6px rgba(20, 20, 40, 0.08), 0 10px 26px rgba(20, 20, 40, 0.08);
+  --shadow-e3:
+    0 8px 24px rgba(20, 20, 40, 0.12), 0 24px 56px rgba(20, 20, 40, 0.12);
+}
+
+/* ---- Light: places that wrote a dark-only colour by hand --------------------
+   Hover washes were white-on-dark; on light they become a faint darkening.
+   Shadows lose most of their weight. White text stays white only on fills. */
+html[data-theme="light"] body::before {
+  background: radial-gradient(
+    ellipse 70% 100% at 50% 0%,
+    rgba(11, 99, 206, 0.05),
+    transparent 72%
+  );
+}
+html[data-theme="light"] .kx-raised,
+html[data-theme="light"] .glass-card-thick {
+  border-color: var(--kx-hairline);
+}
+html[data-theme="light"] .glass-card-thick {
+  box-shadow:
+    0 8px 24px rgba(20, 20, 40, 0.12),
+    0 24px 56px rgba(20, 20, 40, 0.1);
+}
+html[data-theme="light"] .kx-btn-ghost:not(:disabled):hover,
+html[data-theme="light"] .kx-nav-item:hover,
+html[data-theme="light"] .kx-turn-line:hover {
+  background: rgba(0, 0, 0, 0.05);
+}
+html[data-theme="light"] .kx-row:hover,
+html[data-theme="light"] .kx-seg:hover {
+  background: rgba(0, 0, 0, 0.03);
+}
+html[data-theme="light"] .kx-list-item:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+html[data-theme="light"] .kx-btn-quiet:not(:disabled):hover,
+html[data-theme="light"] .kx-seg-toggle button[aria-pressed="true"] {
+  background: rgba(11, 99, 206, 0.08);
+}
+html[data-theme="light"] .kx-seg-actions button:hover,
+html[data-theme="light"] .kx-turn-actions button:hover {
+  background: rgba(11, 99, 206, 0.07);
+}
+html[data-theme="light"] .kx-choice-option:hover:not(:disabled) {
+  color: var(--kx-ink);
+}
+html[data-theme="light"] .kx-banner-bad {
+  border-color: #f0b8c2;
+  color: #6b1a2a;
+}
+html[data-theme="light"] .kx-action-primary:hover {
+  background: #d8e7fb;
+}
+html[data-theme="light"] .kx-mark {
+  background: rgba(245, 160, 32, 0.3);
+}
+html[data-theme="light"] .kx-library {
+  background: #f8f8fa;
+}
+html[data-theme="light"] .kx-seg-actions {
+  box-shadow: 0 4px 12px rgba(20, 20, 40, 0.12);
+}
+html[data-theme="light"] .kx-menu {
+  box-shadow:
+    0 8px 24px rgba(20, 20, 40, 0.14),
+    0 2px 6px rgba(20, 20, 40, 0.08);
+}
+html[data-theme="light"] .md-body code {
+  background: rgba(0, 0, 0, 0.05);
+}
+html[data-theme="light"] .md-body pre {
+  background: rgba(0, 0, 0, 0.04);
+}
+html[data-theme="light"] .md-body th {
+  background: rgba(0, 0, 0, 0.04);
+}
+html[data-theme="light"] .glass-card-selected {
+  border-color: var(--kx-accent);
+}
+
+/* Tailwind white utilities, written for the dark ground. On light, "white"
+   text means ink and a white wash means a faint grey one. Fills keep white. */
+html[data-theme="light"] .text-white,
+html[data-theme="light"] .hover\:text-white:hover {
+  color: var(--kx-ink);
+}
+html[data-theme="light"] .bg-logo-primary.text-white,
+html[data-theme="light"] .kx-btn-primary .text-white {
+  color: #ffffff;
+}
+html[data-theme="light"] .bg-white\/5,
+html[data-theme="light"] .hover\:bg-white\/5:hover {
+  background-color: rgba(0, 0, 0, 0.035);
+}
+html[data-theme="light"] .bg-white\/10,
+html[data-theme="light"] .hover\:bg-white\/10:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+html[data-theme="light"] .hover\:bg-white\/15:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+}
+html[data-theme="light"] .border-white\/10 {
+  border-color: rgba(0, 0, 0, 0.1);
+}
+html[data-theme="light"] .border-white\/15 {
+  border-color: rgba(0, 0, 0, 0.14);
+}
+
+/* Neon on light: the same blue, less bloom, so it reads as a lit edge on
+   paper rather than a glow in the dark. */
+html[data-theme="light"] .kx-nav-item[aria-current="page"] {
+  box-shadow:
+    inset 0 0 0 1px rgba(11, 99, 206, 0.16),
+    0 0 12px 0 rgba(11, 99, 206, 0.08);
+}
+html[data-theme="light"] .kx-nav-item[aria-current="page"]::before {
+  background: linear-gradient(180deg, #5ab0ff, #0b63ce 55%, #0a4fa6);
+  box-shadow: 0 0 6px 0 rgba(11, 99, 206, 0.45);
+}
+html[data-theme="light"] .kx-action-primary {
+  box-shadow:
+    0 0 20px 0 rgba(11, 99, 206, 0.14),
+    inset 0 0 14px 0 rgba(11, 99, 206, 0.04);
+}
+
+/* ---- Neon edges off ----------------------------------------------------------
+   Takes away the lit rims and glows, and leaves the plain 1.42 states: the
+   selected page is still marked, the primary action still looks primary. */
+html[data-neon="off"] .kx-action::after,
+html[data-neon="off"] .kx-btn-primary::after,
+html[data-neon="off"] .korero-btn-primary::after,
+html[data-neon="off"] .glass-card-interactive::before {
+  display: none;
+}
+html[data-neon="off"] .kx-action-primary,
+html[data-neon="off"] .kx-action-primary:not(:disabled):hover,
+html[data-neon="off"] .kx-action:not(:disabled):hover,
+html[data-neon="off"] .kx-btn-primary:not(:disabled):hover,
+html[data-neon="off"] .korero-btn-primary:not(:disabled):hover,
+html[data-neon="off"] .glass-card-interactive:hover,
+html[data-neon="off"] .glass-card-interactive.glass-card-selected {
+  box-shadow: none;
+}
+html[data-neon="off"] .kx-action-primary,
+html[data-neon="off"] .glass-card-interactive.glass-card-selected {
+  border-color: var(--kx-accent);
+}
+html[data-neon="off"] .kx-nav-item[aria-current="page"] {
+  box-shadow: none;
+}
+html[data-neon="off"] .kx-nav-item[aria-current="page"]::before {
+  box-shadow: none;
+  background: var(--kx-accent-ink);
+}
+
+/* ---- Backgrounds -------------------------------------------------------------
+   Moved here from neon.css (1.55, where they lived under Advanced).
+   `data-bg="<preset>"` on <html>, set from localStorage at start-up
+   (src/lib/appearance.ts). All static: no animation, so they cost nothing at
+   run time (the v1.33 reasons for removing the animated aurora still apply).
+   Cards and panels stay opaque unless Glass is on, and even then text sits on
+   a fill of at least half strength.
+   Each preset keeps its colour to the edges and corners and leaves the middle
+   near-black, where the content is.
+   --------------------------------------------------------------------------- */
+html[data-bg],
+html[data-bg] body {
+  background-attachment: fixed;
+}
+html[data-bg] .kx-app-ground {
+  background: transparent;
+}
+html[data-bg] body::before {
+  display: none;
+}
+/* The sidebar lets the background through, a little dimmed, so the window
+   reads as one surface. */
+html[data-bg] .kx-sidebar-surface {
+  background: rgba(10, 10, 14, 0.62) !important;
+  backdrop-filter: blur(18px);
+}
+
+/* Each preset is a custom property per theme, so the swatches in
+   Settings → Appearance draw from exactly the same layers as the window. */
+:root {
+  --kx-bg-gradient-dark:
+    radial-gradient(
+      120% 80% at 0% 0%,
+      rgba(11, 99, 206, 0.34),
+      transparent 60%
+    ),
+    radial-gradient(
+      90% 70% at 100% 100%,
+      rgba(76, 52, 196, 0.26),
+      transparent 62%
+    ),
+    radial-gradient(
+      70% 55% at 85% 8%,
+      rgba(90, 176, 255, 0.12),
+      transparent 70%
+    ),
+    linear-gradient(160deg, #0a1426 0%, #0b0b12 55%, #0d0b1c 100%);
+  --kx-bg-gradient-light:
+    radial-gradient(
+      120% 80% at 0% 0%,
+      rgba(11, 99, 206, 0.16),
+      transparent 60%
+    ),
+    radial-gradient(
+      90% 70% at 100% 100%,
+      rgba(76, 52, 196, 0.12),
+      transparent 62%
+    ),
+    radial-gradient(
+      70% 55% at 85% 8%,
+      rgba(90, 176, 255, 0.12),
+      transparent 70%
+    ),
+    linear-gradient(160deg, #edf2fb 0%, #f4f4f7 55%, #f3f1fa 100%);
+  --kx-bg-midnight-dark:
+    radial-gradient(
+      90% 55% at 50% -10%,
+      rgba(90, 176, 255, 0.2),
+      transparent 65%
+    ),
+    radial-gradient(
+      60% 40% at 50% 110%,
+      rgba(11, 99, 206, 0.12),
+      transparent 70%
+    ),
+    linear-gradient(180deg, #0b1424 0%, #090c14 45%, #07080c 100%);
+  --kx-bg-midnight-light:
+    radial-gradient(
+      90% 55% at 50% -10%,
+      rgba(90, 176, 255, 0.24),
+      transparent 65%
+    ),
+    radial-gradient(
+      60% 40% at 50% 110%,
+      rgba(11, 99, 206, 0.08),
+      transparent 70%
+    ),
+    linear-gradient(180deg, #e8eef8 0%, #f1f3f7 45%, #f4f4f6 100%);
+  --kx-bg-aurora-dark:
+    radial-gradient(
+      60% 45% at 12% 0%,
+      rgba(20, 184, 166, 0.3),
+      transparent 70%
+    ),
+    radial-gradient(
+      55% 40% at 50% -5%,
+      rgba(11, 99, 206, 0.32),
+      transparent 70%
+    ),
+    radial-gradient(
+      55% 45% at 90% 4%,
+      rgba(139, 92, 246, 0.28),
+      transparent 70%
+    ),
+    radial-gradient(
+      80% 50% at 50% 115%,
+      rgba(20, 184, 166, 0.1),
+      transparent 70%
+    ),
+    linear-gradient(180deg, #0a1520 0%, #0a0b12 55%, #090a10 100%);
+  --kx-bg-aurora-light:
+    radial-gradient(
+      60% 45% at 12% 0%,
+      rgba(20, 184, 166, 0.2),
+      transparent 70%
+    ),
+    radial-gradient(
+      55% 40% at 50% -5%,
+      rgba(11, 99, 206, 0.16),
+      transparent 70%
+    ),
+    radial-gradient(
+      55% 45% at 90% 4%,
+      rgba(139, 92, 246, 0.18),
+      transparent 70%
+    ),
+    radial-gradient(
+      80% 50% at 50% 115%,
+      rgba(20, 184, 166, 0.08),
+      transparent 70%
+    ),
+    linear-gradient(180deg, #eef5f6 0%, #f4f4f7 55%, #f4f4f7 100%);
+  --kx-bg-dusk-dark:
+    radial-gradient(
+      110% 80% at 100% 0%,
+      rgba(168, 85, 247, 0.3),
+      transparent 60%
+    ),
+    radial-gradient(
+      90% 70% at 0% 100%,
+      rgba(236, 72, 153, 0.2),
+      transparent 62%
+    ),
+    linear-gradient(200deg, #160d24 0%, #0d0a14 55%, #120a16 100%);
+  --kx-bg-dusk-light:
+    radial-gradient(
+      110% 80% at 100% 0%,
+      rgba(168, 85, 247, 0.18),
+      transparent 60%
+    ),
+    radial-gradient(
+      90% 70% at 0% 100%,
+      rgba(236, 72, 153, 0.13),
+      transparent 62%
+    ),
+    linear-gradient(200deg, #f4effb 0%, #f5f4f8 55%, #f9f1f6 100%);
+  --kx-bg-ember-dark:
+    radial-gradient(
+      100% 70% at 15% 105%,
+      rgba(234, 88, 12, 0.28),
+      transparent 62%
+    ),
+    radial-gradient(
+      70% 55% at 95% 100%,
+      rgba(245, 158, 11, 0.14),
+      transparent 65%
+    ),
+    radial-gradient(
+      80% 50% at 80% 0%,
+      rgba(120, 53, 15, 0.18),
+      transparent 70%
+    ),
+    linear-gradient(180deg, #0d0b0a 0%, #0c0a09 55%, #160c08 100%);
+  --kx-bg-ember-light:
+    radial-gradient(
+      100% 70% at 15% 105%,
+      rgba(234, 88, 12, 0.18),
+      transparent 62%
+    ),
+    radial-gradient(
+      70% 55% at 95% 100%,
+      rgba(245, 158, 11, 0.14),
+      transparent 65%
+    ),
+    radial-gradient(80% 50% at 80% 0%, rgba(180, 83, 9, 0.07), transparent 70%),
+    linear-gradient(180deg, #f6f4f2 0%, #f6f4f2 55%, #fbf0e8 100%);
+  --kx-bg-grid-dark:
+    radial-gradient(
+      90% 45% at 50% 100%,
+      rgba(11, 99, 206, 0.32),
+      transparent 70%
+    ),
+    linear-gradient(
+      180deg,
+      #07080d 0%,
+      rgba(7, 8, 13, 0.55) 45%,
+      rgba(7, 8, 13, 0) 100%
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(90, 176, 255, 0.09) 0 1px,
+      transparent 1px 44px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(90, 176, 255, 0.09) 0 1px,
+      transparent 1px 44px
+    ),
+    linear-gradient(180deg, #07080d 0%, #0a1020 100%);
+  --kx-bg-grid-light:
+    radial-gradient(
+      90% 45% at 50% 100%,
+      rgba(11, 99, 206, 0.16),
+      transparent 70%
+    ),
+    linear-gradient(
+      180deg,
+      #f4f5f8 0%,
+      rgba(244, 245, 248, 0.55) 45%,
+      rgba(244, 245, 248, 0) 100%
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(11, 99, 206, 0.07) 0 1px,
+      transparent 1px 44px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(11, 99, 206, 0.07) 0 1px,
+      transparent 1px 44px
+    ),
+    linear-gradient(180deg, #f4f5f8 0%, #e9eef8 100%);
+}
+
+/* Kōrero blue (stored as "gradient", its 1.55 name). */
+html[data-bg="gradient"],
+html[data-bg="gradient"] body {
+  background: var(--kx-bg-gradient-dark);
+  background-attachment: fixed;
+}
+html[data-theme="light"][data-bg="gradient"],
+html[data-theme="light"][data-bg="gradient"] body {
+  background: var(--kx-bg-gradient-light);
+  background-attachment: fixed;
+}
+
+/* Midnight: deep navy, one cool light from the top. The quietest preset. */
+html[data-bg="midnight"],
+html[data-bg="midnight"] body {
+  background: var(--kx-bg-midnight-dark);
+  background-attachment: fixed;
+}
+html[data-theme="light"][data-bg="midnight"],
+html[data-theme="light"][data-bg="midnight"] body {
+  background: var(--kx-bg-midnight-light);
+  background-attachment: fixed;
+}
+
+/* Aurora: teal, blue and violet bands across the top, like the KYT site. */
+html[data-bg="aurora"],
+html[data-bg="aurora"] body {
+  background: var(--kx-bg-aurora-dark);
+  background-attachment: fixed;
+}
+html[data-theme="light"][data-bg="aurora"],
+html[data-theme="light"][data-bg="aurora"] body {
+  background: var(--kx-bg-aurora-light);
+  background-attachment: fixed;
+}
+
+/* Dusk: violet into magenta in the corners. */
+html[data-bg="dusk"],
+html[data-bg="dusk"] body {
+  background: var(--kx-bg-dusk-dark);
+  background-attachment: fixed;
+}
+html[data-theme="light"][data-bg="dusk"],
+html[data-theme="light"][data-bg="dusk"] body {
+  background: var(--kx-bg-dusk-light);
+  background-attachment: fixed;
+}
+
+/* Ember: a warm copper glow, low on the window. */
+html[data-bg="ember"],
+html[data-bg="ember"] body {
+  background: var(--kx-bg-ember-dark);
+  background-attachment: fixed;
+}
+html[data-theme="light"][data-bg="ember"],
+html[data-theme="light"][data-bg="ember"] body {
+  background: var(--kx-bg-ember-light);
+  background-attachment: fixed;
+}
+
+/* Neon grid: faint Kōrero-blue grid lines fading into a horizon glow. */
+html[data-bg="grid"],
+html[data-bg="grid"] body {
+  background: var(--kx-bg-grid-dark);
+  background-attachment: fixed;
+}
+html[data-theme="light"][data-bg="grid"],
+html[data-theme="light"][data-bg="grid"] body {
+  background: var(--kx-bg-grid-light);
+  background-attachment: fixed;
+}
+
+/* ---- Backgrounds on light: the sidebar film ------------------------------- */
+html[data-theme="light"][data-bg] .kx-sidebar-surface {
+  background: rgba(250, 250, 252, 0.6) !important;
+}
+
+/* ---- Liquid glass --------------------------------------------------------------
+   Surfaces become a tinted film with a lit top edge and a soft sheen, so the
+   background shows through and every card reads as a pane of glass.
+
+   Cost, after v1.18.1 (WebView2 composites every backdrop-filter surface on
+   its own, and blur cost grows with the radius squared): the backgrounds are
+   still, soft gradients, so blurring what is behind a card changes almost
+   nothing you can see. Cards therefore get a small blur only when there is a
+   background to frost; the bigger blur is kept for the few surfaces that
+   float over content (sidebar, menus, toasts and dialogs). Text sits on a
+   fill of at least 50%, so contrast holds on every preset. */
+html[data-material="glass"] {
+  --kx-glass-fill: rgba(22, 22, 27, 0.52);
+  --kx-glass-fill-raised: rgba(34, 34, 40, 0.66);
+  --kx-glass-float: rgba(26, 26, 31, 0.72);
+  --kx-glass-edge: rgba(255, 255, 255, 0.09);
+  --kx-glass-edge-strong: rgba(255, 255, 255, 0.16);
+  --kx-glass-spec: rgba(255, 255, 255, 0.13);
+  --kx-glass-sheen: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.065) 0%,
+    rgba(255, 255, 255, 0.015) 34%,
+    rgba(255, 255, 255, 0) 62%
+  );
+  --kx-glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.26);
+  --kx-glass-selected: rgba(11, 99, 206, 0.22);
+}
+html[data-material="glass"][data-theme="light"] {
+  --kx-glass-fill: rgba(255, 255, 255, 0.6);
+  --kx-glass-fill-raised: rgba(255, 255, 255, 0.74);
+  --kx-glass-float: rgba(255, 255, 255, 0.78);
+  --kx-glass-edge: rgba(60, 60, 67, 0.1);
+  --kx-glass-edge-strong: rgba(60, 60, 67, 0.16);
+  --kx-glass-spec: rgba(255, 255, 255, 0.95);
+  --kx-glass-sheen: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.55) 0%,
+    rgba(255, 255, 255, 0.12) 34%,
+    rgba(255, 255, 255, 0) 62%
+  );
+  --kx-glass-shadow: 0 8px 28px rgba(30, 40, 90, 0.08);
+  --kx-glass-selected: rgba(11, 99, 206, 0.1);
+}
+
+html[data-material="glass"] .kx-card,
+html[data-material="glass"] .glass-card,
+html[data-material="glass"] .glass-card-thin,
+html[data-material="glass"] .glass-card-vibrant,
+html[data-material="glass"] .glass-card-hero,
+html[data-material="glass"] .surface-content,
+html[data-material="glass"] .k-card,
+html[data-material="glass"] .k-card-action {
+  background: var(--kx-glass-sheen), var(--kx-glass-fill);
+  border-color: var(--kx-glass-edge);
+  box-shadow:
+    inset 0 1px 0 0 var(--kx-glass-spec),
+    var(--kx-glass-shadow);
+}
+html[data-material="glass"] .kx-raised,
+html[data-material="glass"] .kx-action {
+  background: var(--kx-glass-sheen), var(--kx-glass-fill-raised);
+  border-color: var(--kx-glass-edge-strong);
+}
+html[data-material="glass"] .kx-action-primary {
+  background: var(--kx-glass-sheen), var(--kx-glass-selected);
+}
+html[data-material="glass"] .glass-card-selected,
+html[data-material="glass"] .kx-list-item[aria-current="true"] {
+  background: var(--kx-glass-sheen), var(--kx-glass-selected);
+}
+html[data-material="glass"] .k-card-action:hover {
+  background: var(--kx-glass-sheen), var(--kx-glass-fill-raised);
+}
+html[data-material="glass"] .kx-library {
+  background: var(--kx-glass-fill);
+}
+
+/* Frost the cards only where there is something behind them to frost. */
+html[data-material="glass"][data-bg] .kx-card,
+html[data-material="glass"][data-bg] .glass-card,
+html[data-material="glass"][data-bg] .k-card,
+html[data-material="glass"][data-bg] .surface-content {
+  -webkit-backdrop-filter: blur(10px) saturate(150%);
+  backdrop-filter: blur(10px) saturate(150%);
+}
+
+/* What floats over content: the sidebar, menus, pop-overs, toasts, dialogs. */
+html[data-material="glass"] .kx-sidebar-surface {
+  background: var(--kx-glass-fill) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  backdrop-filter: blur(24px) saturate(170%);
+  box-shadow: inset -1px 0 0 0 var(--kx-glass-edge);
+}
+html[data-material="glass"] .kx-menu,
+html[data-material="glass"] .kx-pop,
+html[data-material="glass"] .glass-card-thick {
+  background: var(--kx-glass-sheen), var(--kx-glass-float);
+  border-color: var(--kx-glass-edge-strong);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+}
+
+/* ---- Changing the look ---------------------------------------------------------
+   appearance.ts cross-fades the window with a view transition; keep it short
+   (the motion budget in App.css) and skip it for reduced motion. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 240ms;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+}
+
+/* ---- Settings → Appearance: tiles and mini-window previews -------------------
+   Each preview carries its own small set of tokens (--pv-*), so a light tile
+   draws correctly inside a dark window and the other way round. */
+.kx-tiles {
+  display: grid;
+  gap: 12px;
+}
+.kx-tiles-mode {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.kx-tiles-swatch {
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+}
+.kx-tiles-material {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.kx-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 8px 10px;
+  border: 1px solid var(--kx-hairline);
+  border-radius: 14px;
+  background: var(--kx-surface);
+  color: var(--kx-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--kx-fast) var(--kx-ease),
+    box-shadow var(--kx-base) var(--kx-ease),
+    transform var(--kx-fast) var(--kx-ease);
+}
+.kx-tile:hover {
+  border-color: var(--kx-control);
+}
+.kx-tile:active {
+  transform: scale(0.985);
+}
+.kx-tile[aria-checked="true"] {
+  border-color: var(--kx-accent);
+  box-shadow: 0 0 0 1px var(--kx-accent);
+}
+html[data-neon="on"] .kx-tile[aria-checked="true"] {
+  box-shadow:
+    0 0 0 1px var(--kx-accent),
+    0 0 18px 0 rgba(90, 176, 255, 0.2);
+}
+html[data-material="glass"] .kx-tile {
+  background: var(--kx-glass-sheen), var(--kx-glass-fill);
+  border-color: var(--kx-glass-edge);
+}
+html[data-material="glass"] .kx-tile[aria-checked="true"] {
+  border-color: var(--kx-accent);
+}
+.kx-tile-preview {
+  position: relative;
+  display: block;
+}
+.kx-tile-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--kx-accent);
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  animation: kx-tile-check-in var(--kx-base) var(--kx-ease);
+}
+@keyframes kx-tile-check-in {
+  from {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+}
+.kx-tile-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: var(--kx-bold);
+  min-width: 0;
+}
+.kx-tile-label > svg {
+  flex-shrink: 0;
+  color: var(--kx-ink-2);
+}
+.kx-tile[aria-checked="true"] .kx-tile-label > svg {
+  color: var(--kx-accent-ink);
+}
+.kx-tile-hint {
+  padding: 0 4px;
+  margin-top: -4px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--kx-ink-2);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kx-tile,
+  .kx-tile-check {
+    transition: none;
+    animation: none;
+  }
+  .kx-tile:active {
+    transform: none;
+  }
+}
+
+.kx-pv {
+  --pv-ground: #0b0b0d;
+  --pv-side: rgba(16, 16, 18, 0.92);
+  --pv-card: #18181b;
+  --pv-edge: #2a2a2e;
+  --pv-ink: rgba(235, 235, 245, 0.34);
+  --pv-ink-strong: rgba(235, 235, 245, 0.7);
+  --pv-glass: rgba(26, 26, 31, 0.38);
+  --pv-glass-edge: rgba(255, 255, 255, 0.12);
+  --pv-spec: rgba(255, 255, 255, 0.16);
+  --pv-sheen: rgba(255, 255, 255, 0.09);
+  position: relative;
+  display: grid;
+  grid-template-columns: 27% 1fr;
+  aspect-ratio: 16 / 10;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 9px;
+  border: 1px solid var(--pv-edge);
+  background: var(--pv-bg, var(--pv-ground));
+  isolation: isolate;
+}
+.kx-pv[data-pv-theme="light"] {
+  --pv-ground: #f3f3f6;
+  --pv-side: rgba(235, 235, 239, 0.9);
+  --pv-card: #ffffff;
+  --pv-edge: #dcdce2;
+  --pv-ink: rgba(60, 60, 67, 0.22);
+  --pv-ink-strong: rgba(28, 28, 30, 0.6);
+  --pv-glass: rgba(255, 255, 255, 0.4);
+  --pv-glass-edge: rgba(60, 60, 67, 0.1);
+  --pv-spec: rgba(255, 255, 255, 0.95);
+  --pv-sheen: rgba(255, 255, 255, 0.6);
+}
+.kx-pv-side {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12% 10% 0;
+  background: var(--pv-side);
+  border-right: 1px solid var(--pv-edge);
+}
+.kx-pv:not([data-pv-plain]) .kx-pv-side {
+  background: color-mix(in srgb, var(--pv-side) 62%, transparent);
+}
+.kx-pv-nav {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--pv-ink);
+}
+.kx-pv-nav-short {
+  width: 60%;
+}
+.kx-pv-nav-on {
+  background: #0b63ce;
+}
+.kx-pv[data-pv-neon="on"] .kx-pv-nav-on {
+  box-shadow: 0 0 6px 0 rgba(90, 176, 255, 0.7);
+}
+.kx-pv-main {
+  display: flex;
+  flex-direction: column;
+  gap: 7%;
+  padding: 9% 9% 0;
+  min-width: 0;
+}
+.kx-pv-title {
+  width: 42%;
+  height: 7px;
+  border-radius: 3px;
+  background: var(--pv-ink-strong);
+}
+.kx-pv-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8% 8%;
+  border-radius: 6px;
+  background: var(--pv-card);
+  border: 1px solid var(--pv-edge);
+}
+.kx-pv-card-low {
+  flex: 1;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-bottom: 0;
+}
+.kx-pv[data-pv-material="glass"] .kx-pv-card {
+  background:
+    linear-gradient(160deg, var(--pv-sheen), transparent 55%), var(--pv-glass);
+  border-color: var(--pv-glass-edge);
+  box-shadow: inset 0 1px 0 0 var(--pv-spec);
+}
+.kx-pv-line {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--pv-ink);
+}
+.kx-pv-line-short {
+  width: 64%;
+}
+.kx-pv-btn {
+  align-self: flex-start;
+  margin-top: 3px;
+  width: 38%;
+  height: 9px;
+  border-radius: 4px;
+  background: #0b63ce;
+}
+.kx-pv[data-pv-neon="on"] .kx-pv-btn {
+  box-shadow:
+    0 0 0 1px rgba(90, 176, 255, 0.85),
+    0 0 8px 0 rgba(90, 176, 255, 0.55);
+}
+.kx-pv[data-pv-material="glass"]:not([data-pv-plain]) .kx-pv-side {
+  background: color-mix(in srgb, var(--pv-side) 38%, transparent);
+  box-shadow: inset -1px 0 0 0 var(--pv-glass-edge);
+}
+
+/* System: light on the left, dark on the right, split on a diagonal. */
+.kx-pv-split {
+  position: relative;
+  display: block;
+}
+.kx-pv-split > .kx-pv + .kx-pv {
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(62% 0, 100% 0, 100% 100%, 38% 100%);
+}

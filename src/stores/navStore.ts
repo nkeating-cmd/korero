@@ -13,6 +13,7 @@ export type Section =
   | "history"
   | "models"
   | "postprocessing"
+  | "appearance"
   | "advanced"
   | "debug"
   | "help";

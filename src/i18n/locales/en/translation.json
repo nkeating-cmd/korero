@@ -11,6 +11,7 @@
   "sidebar": {
     "general": "General",
     "models": "Models",
+    "appearance": "Appearance",
     "advanced": "Advanced",
     "postProcessing": "Post-processing",
     "history": "History",
@@ -241,6 +242,58 @@
         "description": "Adjust the volume of audio feedback sounds"
       }
     },
+    "appearance": {
+      "mode": {
+        "title": "Mode",
+        "description": "Dark is Kōrero's home look. System follows Windows and switches when Windows does.",
+        "options": {
+          "dark": "Dark",
+          "light": "Light",
+          "system": "System"
+        },
+        "systemNow": "Windows is {{mode}} right now",
+        "hints": {
+          "dark": "Kōrero's home look, easy on the eyes at night.",
+          "light": "Bright and crisp, for daylight and sunny rooms."
+        }
+      },
+      "background": {
+        "title": "Background",
+        "description": "A soft, still glow behind the window. Text always sits on a card, so it reads the same on every one.",
+        "options": {
+          "plain": "Plain",
+          "gradient": "Kōrero blue",
+          "midnight": "Midnight",
+          "aurora": "Aurora",
+          "dusk": "Dusk",
+          "ember": "Ember",
+          "grid": "Neon grid"
+        }
+      },
+      "material": {
+        "title": "Surfaces",
+        "description": "How cards, the sidebar and menus are made.",
+        "options": {
+          "solid": "Solid",
+          "glass": "Liquid glass"
+        },
+        "hints": {
+          "solid": "Opaque and quiet. Nothing behind shows through.",
+          "glass": "Translucent panes with a lit edge, frosted over the background."
+        },
+        "plainNote": "Liquid glass shows best over a background. With Plain, the panes have nothing behind them to catch."
+      },
+      "effects": {
+        "title": "Effects",
+        "description": "Small touches of light.",
+        "neon": {
+          "title": "Neon edges",
+          "description": "A lit blue edge on the primary action, the page you are on and the active speech model. Off keeps the same states without the glow."
+        }
+      },
+      "thisComputer": "These choices apply to this computer only.",
+      "reset": "Back to the default look"
+    },
     "advanced": {
       "title": "Advanced",
       "groups": {
@@ -312,19 +365,6 @@
         "description": "Choose which Linux typing tool to use for Direct paste method. Auto will automatically detect and use the best available tool for your system.",
         "options": {
           "auto": "Auto (Recommended)"
-        }
-      },
-      "background": {
-        "title": "Background",
-        "description": "Plain is the quiet dark background. The others add a soft, still glow behind the window. Cards and text look the same whichever you pick. Applies to this computer only.",
-        "options": {
-          "plain": "Plain",
-          "gradient": "Kōrero blue",
-          "midnight": "Midnight",
-          "aurora": "Aurora",
-          "dusk": "Dusk",
-          "ember": "Ember",
-          "grid": "Neon grid"
         }
       },
       "clipboardHandling": {
