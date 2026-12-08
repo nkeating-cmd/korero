@@ -14,6 +14,7 @@ import { ModelStateEvent, RecordingErrorEvent } from "./lib/types/events";
 import "./App.css";
 // Kōrero 1.42: the one design system. After App.css so it wins.
 import "./styles/kx.css";
+import "./styles/neon.css";
 import AccessibilityPermissions from "./components/AccessibilityPermissions";
 import Onboarding, { AccessibilityOnboarding } from "./components/onboarding";
 import { Sidebar, SECTIONS_CONFIG } from "./components/Sidebar";
@@ -488,7 +489,7 @@ function App() {
   return (
     <div
       dir={direction}
-      className="h-screen flex flex-col select-none cursor-default bg-[var(--kx-ground)]"
+      className="kx-app-ground h-screen flex flex-col select-none cursor-default bg-[var(--kx-ground)]"
     >
       <Toaster
         theme="dark"
