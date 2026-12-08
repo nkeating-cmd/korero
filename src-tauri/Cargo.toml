@@ -51,7 +51,11 @@ tauri-plugin-process = "2.3.1"
 # the original fork-time removal was to stop UPSTREAM Handy releases being
 # offered, which this preserves. Artifacts signed with the minisign key at
 # %USERPROFILE%\.tauri\korero.key (never in the repo).
-tauri-plugin-updater = "2"
+# zip feature off (6 Dec 2026, Dependabot #6 critical, #7, #8): it pulled zip 4.6.1, which has no fixed 4.x release.
+# Korero's update artifact is the NSIS setup .exe (createUpdaterArtifacts: true, v2 format), which the updater
+# installs through extract_exe without unzipping; only .zip bundles and Linux .tar.gz AppImages need the feature.
+# 2.12.0 is the newest release that still accepts tauri 2.10 (the cjpais handy-2.10.2 patch).
+tauri-plugin-updater = { version = "2.12", default-features = false, features = ["rustls-tls", "system-proxy"] }
 # Korero (v1.18.1): contextual-routing spike -- direct Win32 calls for the
 # active window title. 0.59 line already in the lock via the Tauri stack.
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

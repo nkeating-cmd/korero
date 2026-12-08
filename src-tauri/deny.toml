@@ -45,31 +45,12 @@ ignore = [
     { id = "RUSTSEC-2026-0194", reason = "quick-xml via macOS-only plist + Linux wayland-scanner; not in the Windows NSIS binary" },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml via macOS-only plist + Linux wayland-scanner; no untrusted-XML surface" },
     # Korero 1.54.1 (2026-11-29, dependency round): what is left after the fixes.
-    # zip 4.6.1 comes only through tauri-plugin-updater 2.10.1. The fix (updater
-    # 2.14, zip 9) needs tauri >= 2.12, which the Handy fork patch blocks
-    # (decision A). The updater checks the minisign signature against the key
-    # pinned in tauri.conf.json over the whole download before returning it
-    # (updater.rs: download -> verify_signature), and zip parsing happens only
-    # in install on those verified bytes; Korero's latest.json serves the NSIS
-    # .exe. Reaching this code needs Korero's signing key. Revisit with the tauri
-    # upgrade, or by 2027-02-28.
-    { id = "RUSTSEC-2026-0367", reason = "zip 4.6.1 via tauri-plugin-updater; only parses signature-verified updates; fix blocked by tauri patch" },
-    { id = "RUSTSEC-2026-0368", reason = "zip 4.6.1 via tauri-plugin-updater; only parses signature-verified updates; fix blocked by tauri patch" },
-    { id = "RUSTSEC-2026-0369", reason = "zip 4.6.1 via tauri-plugin-updater; only parses signature-verified updates; fix blocked by tauri patch" },
-    { id = "RUSTSEC-2026-0429", reason = "zip 4.6.1 via tauri-plugin-updater; only parses signature-verified updates; fix blocked by tauri patch" },
-    { id = "RUSTSEC-2026-0545", reason = "zip 4.6.1 via tauri-plugin-updater; only parses signature-verified updates; fix blocked by tauri patch" },
-    { id = "RUSTSEC-2026-0548", reason = "zip 4.6.1 via tauri-plugin-updater; only parses signature-verified updates; fix blocked by tauri patch" },
     # libsqlite3-sys 0.35 (SQLite before 3.54): the fix is libsqlite3-sys 0.39, a
     # rusqlite major upgrade. The attack needs the victim to open a crafted
     # database plus a -wal file of a different page size; Korero opens only its
     # own history.db in its app data folder. Revisit with the rusqlite upgrade,
     # or by 2027-01-31.
     { id = "RUSTSEC-2026-0459", reason = "SQLite page-cache read needs a crafted db + wal pair; Korero opens only its own history.db; fix is a rusqlite major" },
-    # cookie 0.18.1: 0.18.3 fixes it but was published 2026-11-23, inside the
-    # 7-day release-age gate. The issue needs a process that forks; Korero on
-    # Windows does not. Take it with `cargo update -p cookie` on or after
-    # 2026-12-01 and remove this line.
-    { id = "RUSTSEC-2026-0594", reason = "cookie nonces repeat only after fork (not on Windows); fix 0.18.3 is inside the 7-day release-age gate until 2026-12-01" },
     # chrono: marked unmaintained, no maintained release to move to; a direct
     # dependency (dates and times only, no untrusted parsing). Revisit by
     # 2027-02-28: replace with `time` or `jiff` if no maintainer returns.
