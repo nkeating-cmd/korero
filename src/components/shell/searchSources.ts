@@ -37,6 +37,7 @@ export const SETTINGS_CATALOGUE: SettingEntry[] = [
   { id: "ai", title: "AI clean-up provider", section: "postprocessing", meta: "AI clean-up & notes", keywords: "post-processing llm ollama deepseek openai anthropic claude gemini api key provider" },
   { id: "prompts", title: "Prompts", section: "postprocessing", meta: "AI clean-up & notes", keywords: "post-processing prompt template meeting notes email" },
   { id: "corrections", title: "Taught corrections", section: "postprocessing", meta: "AI clean-up & notes", keywords: "corrections teach wrong right glossary" },
+  { id: "appearance", title: "Appearance", section: "appearance", meta: "Set up", keywords: "theme light dark mode system background gradient aurora midnight dusk ember grid glass liquid translucent neon look colour color" },
   { id: "words", title: "Custom words", section: "advanced", meta: "Advanced", keywords: "vocabulary dictionary names custom words" },
   { id: "paste", title: "Paste method", section: "advanced", meta: "Advanced", keywords: "paste clipboard typing output" },
   { id: "overlay", title: "Recording pill position", section: "advanced", meta: "Advanced", keywords: "overlay pill position show hide" },

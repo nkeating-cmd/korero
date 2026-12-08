@@ -15,6 +15,8 @@ import "./App.css";
 // Kōrero 1.42: the one design system. After App.css so it wins.
 import "./styles/kx.css";
 import "./styles/neon.css";
+import "./styles/appearance.css";
+import { useAppearance } from "./lib/appearance";
 import AccessibilityPermissions from "./components/AccessibilityPermissions";
 import Onboarding, { AccessibilityOnboarding } from "./components/onboarding";
 import { Sidebar, SECTIONS_CONFIG } from "./components/Sidebar";
@@ -51,6 +53,10 @@ const PAGE_INTRO: Partial<Record<Section, { title: string; intro: string }>> = {
   postprocessing: {
     title: "AI clean-up & notes",
     intro: "The model that tidies dictations and writes meeting notes, and the prompts it follows.",
+  },
+  appearance: {
+    title: "Appearance",
+    intro: "Light or dark, the background behind the window, and how surfaces look. Changes show straight away.",
   },
   advanced: {
     title: "Advanced",
@@ -93,6 +99,7 @@ function App() {
   // (vs a new user who needs full onboarding including model selection)
   const [isReturningUser, setIsReturningUser] = useState(false);
   const currentSection = useNav((s) => s.section);
+  const appearance = useAppearance();
   const { settings, updateSetting } = useSettings();
   const direction = getLanguageDirection(i18n.language);
   const refreshAudioDevices = useSettingsStore(
@@ -508,7 +515,7 @@ function App() {
       className="kx-app-ground h-screen flex flex-col select-none cursor-default bg-[var(--kx-ground)]"
     >
       <Toaster
-        theme="dark"
+        theme={appearance.resolved}
         toastOptions={{
           unstyled: true,
           classNames: {
