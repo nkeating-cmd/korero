@@ -285,7 +285,55 @@ fn announce_completed_update(app: &AppHandle) {
 }
 
 fn updates_wanted(app: &AppHandle) -> bool {
-    crate::settings::get_settings(app).update_checks_enabled && !crate::portable::is_portable()
+    crate::settings::get_settings(app).update_checks_enabled
+        && !crate::portable::is_portable()
+        && !managed_by_organisation()
+}
+
+/// Kōrero 1.55: the machine-wide policy an organisation's IT sets to keep
+/// Kōrero from installing updates by itself (they deploy versions centrally):
+///
+/// `HKLM\SOFTWARE\Policies\KYT\Korero`, DWORD `DisableAutoInstall` = 1
+///
+/// Only the silent install is turned off. The "update available" notice and
+/// the Install button stay, so a person can still update by hand where IT
+/// allows it. A missing key or any other value leaves auto-install on.
+pub fn managed_by_organisation() -> bool {
+    policy_disables_auto_install(read_policy_dword("DisableAutoInstall"))
+}
+
+/// Pure half of the policy check, for tests.
+fn policy_disables_auto_install(value: Option<u32>) -> bool {
+    value == Some(1)
+}
+
+#[cfg(windows)]
+fn read_policy_dword(name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let key = wide(r"SOFTWARE\Policies\KYT\Korero");
+    let value = wide(name);
+    let mut data: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call;
+    // `data` and `size` describe a writable 4-byte buffer.
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    (rc == 0).then_some(data)
+}
+
+#[cfg(not(windows))]
+fn read_policy_dword(_name: &str) -> Option<u32> {
+    None
 }
 
 /// Spawned from setup next to `spawn_update_check`. Never blocks startup and
@@ -366,6 +414,17 @@ mod tests {
     use super::*;
 
     const TEN_MIN: Duration = Duration::from_secs(600);
+
+    #[test]
+    fn only_a_policy_value_of_one_turns_auto_install_off() {
+        assert!(policy_disables_auto_install(Some(1)));
+        assert!(!policy_disables_auto_install(Some(0)));
+        assert!(!policy_disables_auto_install(Some(2)));
+        assert!(!policy_disables_auto_install(None));
+        // Off Windows there is no policy store, so nothing is managed.
+        #[cfg(not(windows))]
+        assert!(!managed_by_organisation());
+    }
 
     #[test]
     fn installs_only_when_quiet_long_enough() {

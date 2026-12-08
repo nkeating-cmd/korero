@@ -56,7 +56,7 @@ tauri-plugin-updater = "2"
 # active window title. 0.59 line already in the lock via the Tauri stack.
 # Kōrero 1.55: GetLastInputInfo + GetTickCount so the auto-updater only
 # restarts Kōrero while nobody is using the computer.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Registry"] }
 rusqlite_migration = "2.3"
 tauri-plugin-fs = "2.4.4"
 # Kōrero (v1.11.0): optional RNNoise microphone denoiser. Pure-Rust port of
