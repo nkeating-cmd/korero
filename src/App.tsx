@@ -143,6 +143,22 @@ function App() {
     };
   }, []);
 
+  // Kōrero 1.55: after an automatic install the backend says which version
+  // it moved to, once, so an update is never a silent surprise.
+  useEffect(() => {
+    const un = listen<{ from: string; version: string }>(
+      "korero://updated",
+      (e) => {
+        toast.success(t("footer.autoUpdated", { version: e.payload.version }), {
+          duration: 10000,
+        });
+      },
+    );
+    return () => {
+      un.then((f) => f());
+    };
+  }, [t]);
+
   // Kōrero 1.42: the dictation pill's Fix button asks for a settings page.
   useEffect(() => {
     const un = listen<string>("korero://open-section", (e) => {

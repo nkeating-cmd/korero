@@ -1049,6 +1049,8 @@ pub fn run(cli_args: CliArgs) {
             // Kōrero (v1.40.0): an eval run makes no network request at all.
             if !cli_args.is_eval() {
                 update_check::spawn_update_check(app.handle().clone());
+                // Kōrero 1.55: install signed updates by itself once idle.
+                update_check::spawn_auto_update(app.handle().clone());
             }
             // Kōrero 1.49 (D-014): Kōrero's own Ollama needs the app handle to
             // find its folders; the startup check below then starts it.

@@ -944,6 +944,8 @@ pub async fn meeting_stop_capture(
     app: AppHandle,
     meeting: State<'_, Arc<MeetingRecorder>>,
 ) -> Result<MeetingResult, String> {
+    // Kōrero 1.55: no auto-update restart while this runs.
+    let _busy = crate::update_check::BusyGuard::new();
     MEETING_ACTIVE.store(false, Ordering::Relaxed);
 
     let capture = {
@@ -1209,6 +1211,8 @@ pub async fn meeting_delete_recording(app: AppHandle, path: String) -> Result<()
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_transcribe_file(app: AppHandle, path: String) -> Result<String, String> {
+    // Kōrero 1.55: no auto-update restart while this runs.
+    let _busy = crate::update_check::BusyGuard::new();
     let tm = app.state::<Arc<TranscriptionManager>>().inner().clone();
     // v1.16.3: imports and re-transcribes can run with the model idle-unloaded.
     // Recording and Notes pre-warm at start; this path never did, so
@@ -1255,6 +1259,8 @@ pub async fn meeting_transcribe_merge(
     mic_path: Option<String>,
     system_path: Option<String>,
 ) -> Result<Vec<TranscriptSeg>, String> {
+    // Kōrero 1.55: no auto-update restart while this runs.
+    let _busy = crate::update_check::BusyGuard::new();
     let tm = app.state::<Arc<TranscriptionManager>>().inner().clone();
     // Match meeting_transcribe_file: the model may be idle-unloaded on this path.
     tm.initiate_model_load();
@@ -1451,6 +1457,8 @@ pub async fn meeting_generate_audio_brief(
     style: Option<String>,
     tempo: Option<f64>,
 ) -> Result<String, String> {
+    // Kōrero 1.55: no auto-update restart while this runs.
+    let _busy = crate::update_check::BusyGuard::new();
     let text = text.trim().to_string();
     if text.is_empty() {
         return Err("Nothing to narrate — generate notes first.".to_string());
@@ -1838,6 +1846,8 @@ pub async fn meeting_query(
     transcript: String,
     question: String,
 ) -> Result<String, String> {
+    // Kōrero 1.55: no auto-update restart while this runs.
+    let _busy = crate::update_check::BusyGuard::new();
     let settings = crate::settings::get_settings(&app);
     let provider = settings
         .active_post_process_provider()
@@ -2020,6 +2030,8 @@ pub async fn meeting_post_process(
     prompt: String,
     in_parts: Option<bool>,
 ) -> Result<String, String> {
+    // Kōrero 1.55: no auto-update restart while this runs.
+    let _busy = crate::update_check::BusyGuard::new();
     let settings = crate::settings::get_settings(&app);
     let provider = settings
         .active_post_process_provider()

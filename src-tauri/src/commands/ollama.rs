@@ -30,6 +30,12 @@ static PULL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PULL_SEQ: AtomicU64 = AtomicU64::new(0);
 static CANCELLED_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Kōrero 1.55: true while a model download is running. The auto-updater
+/// waits for this to finish before restarting the app.
+pub(crate) fn is_pull_active() -> bool {
+    PULL_ACTIVE.load(Ordering::SeqCst)
+}
+
 const PULL_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Ollama goes quiet while it verifies a multi-GB blob, so be generous.
 const PULL_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
