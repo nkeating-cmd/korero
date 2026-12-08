@@ -892,9 +892,13 @@ fn default_show_tray_icon() -> bool {
 }
 
 fn default_post_process_provider_id() -> String {
-    // Korero: DeepSeek V4 as default for cost (about 12x cheaper than
-    // Claude per token). User can switch to Anthropic for premium prompts.
-    "deepseek".to_string()
+    // Kōrero 1.55: a new install starts on the local provider, so nothing
+    // can leave the computer until the person picks a cloud provider and
+    // pastes its key. Was "deepseek" (chosen for cost in May 2026); a
+    // PRC-hosted default was the first objection NZ agencies would raise.
+    // Settings already saved keep whatever provider they hold: serde only
+    // uses this default when the field is missing.
+    "ollama".to_string()
 }
 
 fn default_post_process_providers() -> Vec<PostProcessProvider> {
@@ -1775,6 +1779,11 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
     }
     settings.post_process_api_keys.hydrate_from_keyring();
 
+    // Kōrero 1.55: the pre-migration backup holds API keys in plain text.
+    // Once every key in it is safely in the keychain (or was cleared by the
+    // user since), it has done its job and is removed.
+    retire_keychain_migration_backup(app, &settings.post_process_api_keys);
+
     // Kōrero (v1.11.0): seed the denoiser flag from the loaded setting at startup
     // (write_settings keeps it in sync thereafter).
     crate::denoise::set_enabled(settings.denoise_enabled);
@@ -1812,6 +1821,71 @@ fn backup_settings_before_keychain_migration(app: &AppHandle) -> Result<(), Stri
         backup
     );
     Ok(())
+}
+
+/// Kōrero 1.55: whether the pre-migration backup may be deleted. `backup` is
+/// the provider keys the backup holds, `current` the keys held after hydration,
+/// and `stored` reads a provider's keychain entry.
+///
+/// A provider is safe when its key is in the keychain, or when the keychain
+/// has none AND nothing is waiting in plain text (the user cleared it after
+/// the migration). A key still in plain text, or a keychain that cannot be
+/// read, keeps the backup: it may be the only copy.
+fn keychain_backup_can_go(
+    backup: &HashMap<String, String>,
+    current: &HashMap<String, String>,
+    stored: impl Fn(&str) -> crate::secret_store::Stored,
+) -> bool {
+    use crate::secret_store::Stored;
+    backup
+        .iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .all(|(id, _)| match stored(id) {
+            Stored::Key(_) => true,
+            Stored::Absent => current.get(id).is_none_or(|v| v.is_empty()),
+            Stored::Unreadable => false,
+        })
+}
+
+/// The provider keys inside a settings store file (`{"settings": {...}}`).
+fn keys_in_store_file(json: &serde_json::Value) -> HashMap<String, String> {
+    json.get("settings")
+        .and_then(|s| s.get("post_process_api_keys"))
+        .and_then(|k| k.as_object())
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Delete `settings_store.pre-keychain.json.bak` once it is no longer the
+/// only copy of any key. A backup that cannot be parsed is left alone.
+fn retire_keychain_migration_backup(app: &AppHandle, current: &SecretMap) {
+    let Ok(src) = crate::portable::resolve_app_data(app, SETTINGS_STORE_PATH) else {
+        return;
+    };
+    let backup = src.with_file_name("settings_store.pre-keychain.json.bak");
+    if !backup.exists() {
+        return;
+    }
+    let parsed = std::fs::read_to_string(&backup)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let Some(json) = parsed else {
+        warn!("secret_store: keychain migration backup could not be read; leaving it");
+        return;
+    };
+    let keys = keys_in_store_file(&json);
+    if !keychain_backup_can_go(&keys, current, crate::secret_store::read_api_key) {
+        debug!("secret_store: keychain migration backup still needed; leaving it");
+        return;
+    }
+    match std::fs::remove_file(&backup) {
+        Ok(()) => log::info!("secret_store: removed the plaintext keychain migration backup"),
+        Err(e) => warn!("secret_store: could not remove the keychain migration backup: {e}"),
+    }
 }
 
 pub fn get_settings(app: &AppHandle) -> AppSettings {
@@ -2107,5 +2181,72 @@ mod korero_f13_nz_default_tests {
             assert_eq!(s.selected_language, lang, "{lang} was changed");
             assert!(s.nz_locale_default_applied);
         }
+    }
+}
+
+#[cfg(test)]
+mod korero_trust_1_55_tests {
+    use super::*;
+    use crate::secret_store::Stored;
+
+    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_install_starts_on_the_local_provider() {
+        let s = get_default_settings();
+        assert_eq!(s.post_process_provider_id, "ollama");
+        assert!(s
+            .post_process_providers
+            .iter()
+            .find(|p| p.id == s.post_process_provider_id)
+            .is_some_and(|p| p.is_local_provider));
+        assert!(!s.post_process_enabled);
+    }
+
+    #[test]
+    fn a_saved_provider_is_kept() {
+        let json = r#"{"bindings":{},"push_to_talk":false,"audio_feedback":false,"post_process_provider_id":"deepseek"}"#;
+        let s: AppSettings = serde_json::from_str(json).unwrap();
+        assert_eq!(s.post_process_provider_id, "deepseek");
+    }
+
+    #[test]
+    fn backup_goes_only_when_every_key_is_safe() {
+        let backup = map(&[("deepseek", "sk-1"), ("openai", ""), ("groq", "gk-2")]);
+        let blank = map(&[("deepseek", ""), ("openai", ""), ("groq", "")]);
+        // Both keys in the keychain: the backup is no longer needed.
+        assert!(keychain_backup_can_go(&backup, &blank, |_| Stored::Key("x".into())));
+        // One key cleared by the user since (absent, nothing waiting): fine.
+        assert!(keychain_backup_can_go(&backup, &blank, |id| if id == "groq" {
+            Stored::Absent
+        } else {
+            Stored::Key("x".into())
+        }));
+        // A key still waiting in plain text: the backup stays.
+        let waiting = map(&[("deepseek", ""), ("openai", ""), ("groq", "gk-2")]);
+        assert!(!keychain_backup_can_go(&backup, &waiting, |id| if id == "groq" {
+            Stored::Absent
+        } else {
+            Stored::Key("x".into())
+        }));
+        // A keychain that cannot be read: the backup stays.
+        assert!(!keychain_backup_can_go(&backup, &blank, |_| Stored::Unreadable));
+        // A backup with no keys in it can always go.
+        assert!(keychain_backup_can_go(&map(&[("openai", "")]), &blank, |_| Stored::Unreadable));
+    }
+
+    #[test]
+    fn keys_are_read_from_a_store_file() {
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"settings":{"post_process_api_keys":{"deepseek":"sk-1","openai":""}}}"#,
+        )
+        .unwrap();
+        assert_eq!(keys_in_store_file(&json), map(&[("deepseek", "sk-1"), ("openai", "")]));
+        assert!(keys_in_store_file(&serde_json::json!({})).is_empty());
     }
 }
