@@ -5,7 +5,7 @@ import { useRecorder } from "../../stores/recorderStore";
 import { MeetingModePicker } from "./MeetingModePicker";
 import { elapsedOf } from "../../stores/recorderProtocol";
 import type { MeetingsController } from "../settings/meetings/useMeetingsController";
-import { durationOf, fmtClock, fmtDuration, titleOf, type Meeting } from "./model";
+import { durationOf, fmtBytes, fmtClock, fmtDuration, titleOf, type Meeting } from "./model";
 
 /**
  * Kōrero 1.42: the meeting library — Record and Import at the top, search,
@@ -214,8 +214,16 @@ export const MeetingsLibrary: React.FC<{ c: MeetingsController; wide?: boolean }
       </div>
 
       <div className="px-4 py-3 border-t border-[var(--kx-hairline-soft)] flex items-center justify-between gap-2">
-        <span className="kx-meta">
+        <span
+          className="kx-meta"
+          title={
+            c.storage
+              ? `Kōrero uses ${fmtBytes(c.storage.totalBytes)} of disk: meetings ${fmtBytes(c.storage.libraryBytes)}, meeting audio ${fmtBytes(c.storage.meetingAudioBytes)}, dictation audio ${fmtBytes(c.storage.dictationAudioBytes)}, speech and voice models ${fmtBytes(c.storage.modelsBytes)}.`
+              : undefined
+          }
+        >
           {c.meetings.length} meeting{c.meetings.length === 1 ? "" : "s"}
+          {c.storage ? ` · ${fmtBytes(c.storage.totalBytes)} used` : ""}
         </span>
         <button
           type="button"

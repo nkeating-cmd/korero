@@ -593,6 +593,7 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
    *  meeting takes it only if it still has no name of its own (`applyMeetingPatch`). */
   const titleJob = (a: { meetingId: string; title?: string; text: string; quiet: boolean }) => {
     let usable = false;
+    let topic: string | null = null;
     return runJob({
       meetingId: a.meetingId,
       title: a.title,
@@ -602,14 +603,19 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
       failLabel: "Naming the meeting",
       quietFail: a.quiet,
       patchFor: (answer) => {
-        usable = cleanTopic(answer) !== null;
+        topic = cleanTopic(answer);
+        usable = topic !== null;
         return { titleSuggestion: answer };
       },
       onLanded: (outcome) => {
         if (a.quiet) return;
         if (outcome === "missing" || outcome === "failed") {
           toast.error("The title could not be saved.");
-        } else if (!usable) {
+        } else if (usable) {
+          // 1.56.1: naming can take minutes on a cold local model, and the person
+          // may have moved to another meeting by then, so say where it landed.
+          toast.success(`Named “${topic}”.`);
+        } else {
           toast.message("No clear topic was found. Type a title, or try again after rewriting the notes.");
         }
       },
