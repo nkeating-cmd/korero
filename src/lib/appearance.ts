@@ -308,7 +308,9 @@ export function setAppearance(patch: Partial<Appearance>): void {
     next.material !== current.material;
   current = next;
   persist(next);
-  if (looksDifferent) withTransition(() => applyAppearance(next));
+  // The transition runs its callback a frame later: apply whatever is
+  // current then, so a change made in between is not undone by a stale copy.
+  if (looksDifferent) withTransition(() => applyAppearance(current));
   else applyAppearance(next);
   emit();
 }

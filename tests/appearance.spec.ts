@@ -151,6 +151,14 @@ test.describe("Appearance", () => {
     const clarity = page.getByRole("slider", { name: "Clarity" });
     await clarity.fill("80");
     await expect.poll(() => stored(page, "korero.glassClarity")).toBe("80");
+    // Storage is written before the page applies the change, so wait for it.
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          document.documentElement.style.getPropertyValue("--kx-clarity"),
+        ),
+      )
+      .toBe("0.8");
     expect(
       await page.evaluate(() =>
         document.documentElement.style.getPropertyValue("--kx-clarity"),
@@ -181,6 +189,9 @@ test.describe("Appearance", () => {
     await page
       .getByRole("button", { name: "Back to the default look" })
       .click();
+    // Reset applies inside a view transition, and the theme was already
+    // dark, so wait for the background to clear before the direct checks.
+    await expect.poll(() => html(page, "data-bg")).toBeNull();
     await expect.poll(() => html(page, "data-theme")).toBe("dark");
     expect(await html(page, "data-bg")).toBeNull();
     await expect.poll(() => html(page, "data-material")).toBe("solid");
