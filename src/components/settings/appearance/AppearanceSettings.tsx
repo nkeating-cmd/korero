@@ -1,16 +1,29 @@
 import React, { useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Monitor, Moon, RotateCcw, Sun } from "lucide-react";
+import {
+  Check,
+  Feather,
+  Gauge,
+  Monitor,
+  Moon,
+  RotateCcw,
+  Sun,
+  Waves,
+} from "lucide-react";
 import {
   BACKGROUNDS,
+  DEFAULT_APPEARANCE,
   MATERIALS,
+  MOTIONS,
   THEME_MODES,
   resetAppearance,
   setAppearance,
+  systemReducesMotion,
   systemTheme,
   useAppearance,
   type Background,
   type Material,
+  type Motion,
   type ResolvedTheme,
 } from "@/lib/appearance";
 import { ToggleSwitch } from "../../ui/ToggleSwitch";
@@ -27,6 +40,8 @@ interface MiniWindowProps {
   background: Background;
   material: Material;
   neon: boolean;
+  /** 0 (frosted) to 100 (clear), for the glass panes. */
+  clarity?: number;
 }
 
 /** A small Kōrero window: sidebar, a card and the primary action. */
@@ -35,8 +50,10 @@ const MiniWindow: React.FC<MiniWindowProps> = ({
   background,
   material,
   neon,
+  clarity = 50,
 }) => {
   const style = {
+    "--pv-clarity": String(clarity / 100),
     "--pv-bg":
       background === "plain"
         ? "var(--pv-ground)"
@@ -72,6 +89,39 @@ const MiniWindow: React.FC<MiniWindowProps> = ({
     </div>
   );
 };
+
+/**
+ * A card sliding into a small window, at the speed of one motion setting.
+ * It plays when the tile is hovered or focused, and once when chosen.
+ */
+const MotionDemo: React.FC<{ motion: Motion; theme: ResolvedTheme }> = ({
+  motion,
+  theme,
+}) => (
+  <div
+    className="kx-pv kx-mv"
+    data-pv-theme={theme}
+    data-pv-plain=""
+    data-mv={motion}
+    aria-hidden="true"
+  >
+    <div className="kx-pv-side">
+      <span className="kx-pv-nav kx-pv-nav-on kx-mv-nav" />
+      <span className="kx-pv-nav" />
+      <span className="kx-pv-nav" />
+    </div>
+    <div className="kx-pv-main">
+      <span className="kx-pv-title kx-mv-title" />
+      <div className="kx-pv-card kx-mv-card">
+        <span className="kx-pv-line" />
+        <span className="kx-pv-line kx-pv-line-short" />
+      </div>
+      <div className="kx-pv-card kx-pv-card-low kx-mv-card kx-mv-card-2">
+        <span className="kx-pv-line kx-pv-line-short" />
+      </div>
+    </div>
+  </div>
+);
 
 interface TileOption<T extends string> {
   value: T;
@@ -174,8 +224,18 @@ const Section: React.FC<{
 export const AppearanceSettings: React.FC = () => {
   const { t } = useTranslation();
   const look = useAppearance();
-  const { mode, background, material, neon, resolved } = look;
+  const {
+    mode,
+    background,
+    material,
+    neon,
+    resolved,
+    motion,
+    glassClarity,
+    glassLight,
+  } = look;
   const os = systemTheme();
+  const osStill = systemReducesMotion();
 
   const modeIcon = { dark: Moon, light: Sun, system: Monitor };
   const modeOptions = THEME_MODES.map((m) => {
@@ -198,12 +258,14 @@ export const AppearanceSettings: React.FC = () => {
               background={background}
               material={material}
               neon={neon}
+              clarity={glassClarity}
             />
             <MiniWindow
               theme="dark"
               background={background}
               material={material}
               neon={neon}
+              clarity={glassClarity}
             />
           </span>
         ) : (
@@ -212,6 +274,7 @@ export const AppearanceSettings: React.FC = () => {
             background={background}
             material={material}
             neon={neon}
+            clarity={glassClarity}
           />
         ),
     };
@@ -226,6 +289,7 @@ export const AppearanceSettings: React.FC = () => {
         background={b}
         material={material}
         neon={neon}
+        clarity={glassClarity}
       />
     ),
   }));
@@ -240,12 +304,26 @@ export const AppearanceSettings: React.FC = () => {
         background={background === "plain" ? "aurora" : background}
         material={m}
         neon={neon}
+        clarity={glassClarity}
       />
     ),
   }));
 
-  const isDefault =
-    mode === "dark" && background === "plain" && material === "solid" && neon;
+  const motionIcon = { smooth: Waves, fast: Gauge, minimal: Feather };
+  const motionOptions = MOTIONS.map((m) => {
+    const Icon = motionIcon[m];
+    return {
+      value: m,
+      label: t(`settings.appearance.motion.options.${m}`),
+      hint: t(`settings.appearance.motion.hints.${m}`),
+      icon: <Icon size={14} aria-hidden="true" />,
+      preview: <MotionDemo motion={m} theme={resolved} />,
+    };
+  });
+
+  const isDefault = (
+    Object.keys(DEFAULT_APPEARANCE) as (keyof typeof DEFAULT_APPEARANCE)[]
+  ).every((k) => look[k] === DEFAULT_APPEARANCE[k]);
 
   return (
     <div className="max-w-3xl w-full mx-auto space-y-8">
@@ -286,9 +364,84 @@ export const AppearanceSettings: React.FC = () => {
           onChange={(m) => setAppearance({ material: m })}
           columns="material"
         />
+        {material === "glass" && (
+          <div className="kx-card kx-glass-panel overflow-visible p-1">
+            <div className="kx-divide">
+              <div className="px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-2">
+                <div className="min-w-[180px] flex-1">
+                  <label htmlFor="kx-clarity" className="text-sm font-medium">
+                    {t("settings.appearance.material.clarity.title")}
+                  </label>
+                  <p className="kx-meta">
+                    {t("settings.appearance.material.clarity.description")}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 w-full sm:w-[300px]">
+                  <span className="kx-meta shrink-0">
+                    {t("settings.appearance.material.clarity.frosted")}
+                  </span>
+                  <input
+                    id="kx-clarity"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={glassClarity}
+                    onChange={(e) =>
+                      setAppearance({ glassClarity: Number(e.target.value) })
+                    }
+                    className="kx-range flex-1"
+                    style={
+                      {
+                        "--kx-range-fill": `${glassClarity}%`,
+                      } as React.CSSProperties
+                    }
+                    aria-valuetext={t(
+                      "settings.appearance.material.clarity.value",
+                      { value: glassClarity },
+                    )}
+                  />
+                  <span className="kx-meta shrink-0">
+                    {t("settings.appearance.material.clarity.clear")}
+                  </span>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={glassLight}
+                onChange={(on) => setAppearance({ glassLight: on })}
+                label={t("settings.appearance.material.light.title")}
+                description={
+                  motion === "minimal" || osStill
+                    ? t("settings.appearance.material.light.still")
+                    : t("settings.appearance.material.light.description")
+                }
+                descriptionMode="inline"
+                grouped
+              />
+            </div>
+          </div>
+        )}
         {material === "glass" && background === "plain" && (
           <p className="kx-meta px-1">
             {t("settings.appearance.material.plainNote")}
+          </p>
+        )}
+      </Section>
+
+      <Section
+        title={t("settings.appearance.motion.title")}
+        description={t("settings.appearance.motion.description")}
+      >
+        <TileGroup
+          label={t("settings.appearance.motion.title")}
+          value={motion}
+          options={motionOptions}
+          onChange={(m) => setAppearance({ motion: m })}
+          columns="mode"
+        />
+        {osStill && (
+          <p className="kx-meta px-1">
+            {t("settings.appearance.motion.systemStill")}
           </p>
         )}
       </Section>

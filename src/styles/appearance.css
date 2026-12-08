@@ -554,114 +554,373 @@ html[data-theme="light"][data-bg] .kx-sidebar-surface {
 }
 
 /* ---- Liquid glass --------------------------------------------------------------
-   Surfaces become a tinted film with a lit top edge and a soft sheen, so the
-   background shows through and every card reads as a pane of glass.
+   Each surface is built like a pane of glass, in four layers:
+     1. a tinted body whose strength follows Clarity (--kx-clarity, 0 frosted
+        to 1 clear), with the frost (blur) easing off as it clears;
+     2. a sheen across the top-left of the face;
+     3. a bevelled rim: a 1px ring, bright where light catches the top-left
+        edge, faint on the far side, with a cool tint in the far corner, drawn
+        just inside a darker outer edge so the pane reads as having thickness;
+     4. optionally, light from the pointer (data-glass-light="on"). One
+        viewport-fixed gradient at --kx-px/--kx-py (set once per frame by
+        appearance.ts), so every pane shares one light: the face brightens
+        softly under it and the rim glints where it passes.
 
    Cost, after v1.18.1 (WebView2 composites every backdrop-filter surface on
    its own, and blur cost grows with the radius squared): the backgrounds are
-   still, soft gradients, so blurring what is behind a card changes almost
-   nothing you can see. Cards therefore get a small blur only when there is a
-   background to frost; the bigger blur is kept for the few surfaces that
-   float over content (sidebar, menus, toasts and dialogs). Text sits on a
-   fill of at least 50%, so contrast holds on every preset. */
+   still, soft gradients, so blurring what is behind a card changes little.
+   Cards get a modest blur only when there is a background to frost; the
+   bigger blur is kept for the few surfaces that float over content (sidebar,
+   menus, toasts and dialogs). At the clearest setting text still sits on a
+   fill of at least 32% over a background that is near-black (or near-white)
+   where the content is, so contrast holds on every preset. */
+:root {
+  --kx-px: -999px;
+  --kx-py: -999px;
+  --kx-clarity: 0.5;
+}
 html[data-material="glass"] {
-  --kx-glass-fill: rgba(22, 22, 27, 0.52);
-  --kx-glass-fill-raised: rgba(34, 34, 40, 0.66);
-  --kx-glass-float: rgba(26, 26, 31, 0.72);
-  --kx-glass-edge: rgba(255, 255, 255, 0.09);
-  --kx-glass-edge-strong: rgba(255, 255, 255, 0.16);
-  --kx-glass-spec: rgba(255, 255, 255, 0.13);
+  --kx-glass-alpha: calc(0.78 - var(--kx-clarity) * 0.46);
+  --kx-glass-blur: calc(20px - var(--kx-clarity) * 12px);
+  --kx-glass-fill: rgb(20 20 25 / var(--kx-glass-alpha));
+  --kx-glass-fill-raised: rgb(34 34 40 / calc(var(--kx-glass-alpha) + 0.12));
+  --kx-glass-float: rgb(26 26 31 / calc(var(--kx-glass-alpha) + 0.18));
+  --kx-glass-edge: rgba(0, 0, 0, 0.35);
+  --kx-glass-edge-strong: rgba(255, 255, 255, 0.14);
+  --kx-glass-spec: rgba(255, 255, 255, 0.14);
   --kx-glass-sheen: linear-gradient(
-    160deg,
-    rgba(255, 255, 255, 0.065) 0%,
-    rgba(255, 255, 255, 0.015) 34%,
-    rgba(255, 255, 255, 0) 62%
+    158deg,
+    rgba(255, 255, 255, 0.075) 0%,
+    rgba(255, 255, 255, 0.02) 32%,
+    rgba(255, 255, 255, 0) 60%
   );
-  --kx-glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.26);
-  --kx-glass-selected: rgba(11, 99, 206, 0.22);
+  --kx-glass-rim: linear-gradient(
+    148deg,
+    rgba(255, 255, 255, 0.42) 0%,
+    rgba(255, 255, 255, 0.12) 22%,
+    rgba(255, 255, 255, 0.03) 50%,
+    rgba(150, 200, 255, 0.1) 78%,
+    rgba(255, 255, 255, 0.22) 100%
+  );
+  --kx-glass-glint: rgba(255, 255, 255, 0.85);
+  --kx-glass-glow: rgba(255, 255, 255, 0.07);
+  --kx-glass-depth:
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.3),
+    inset 0 0 28px 0 rgba(255, 255, 255, 0.018);
+  --kx-glass-shadow:
+    0 12px 32px -6px rgba(0, 0, 0, 0.4), 0 2px 6px rgba(0, 0, 0, 0.18);
+  --kx-glass-selected: rgb(
+    11 99 206 / calc(0.14 + var(--kx-glass-alpha) * 0.12)
+  );
 }
 html[data-material="glass"][data-theme="light"] {
-  --kx-glass-fill: rgba(255, 255, 255, 0.6);
-  --kx-glass-fill-raised: rgba(255, 255, 255, 0.74);
-  --kx-glass-float: rgba(255, 255, 255, 0.78);
-  --kx-glass-edge: rgba(60, 60, 67, 0.1);
+  --kx-glass-alpha: calc(0.8 - var(--kx-clarity) * 0.42);
+  --kx-glass-fill: rgb(255 255 255 / var(--kx-glass-alpha));
+  --kx-glass-fill-raised: rgb(255 255 255 / calc(var(--kx-glass-alpha) + 0.12));
+  --kx-glass-float: rgb(255 255 255 / calc(var(--kx-glass-alpha) + 0.14));
+  --kx-glass-edge: rgba(60, 60, 67, 0.12);
   --kx-glass-edge-strong: rgba(60, 60, 67, 0.16);
   --kx-glass-spec: rgba(255, 255, 255, 0.95);
   --kx-glass-sheen: linear-gradient(
-    160deg,
-    rgba(255, 255, 255, 0.55) 0%,
-    rgba(255, 255, 255, 0.12) 34%,
-    rgba(255, 255, 255, 0) 62%
+    158deg,
+    rgba(255, 255, 255, 0.6) 0%,
+    rgba(255, 255, 255, 0.14) 32%,
+    rgba(255, 255, 255, 0) 60%
   );
-  --kx-glass-shadow: 0 8px 28px rgba(30, 40, 90, 0.08);
-  --kx-glass-selected: rgba(11, 99, 206, 0.1);
+  --kx-glass-rim: linear-gradient(
+    148deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(255, 255, 255, 0.55) 30%,
+    rgba(255, 255, 255, 0.2) 60%,
+    rgba(120, 170, 255, 0.25) 85%,
+    rgba(255, 255, 255, 0.8) 100%
+  );
+  --kx-glass-glint: rgba(255, 255, 255, 1);
+  --kx-glass-glow: rgba(255, 255, 255, 0.4);
+  --kx-glass-depth:
+    inset 0 -1px 0 0 rgba(60, 60, 90, 0.06),
+    inset 0 0 28px 0 rgba(255, 255, 255, 0.2);
+  --kx-glass-shadow:
+    0 12px 32px -8px rgba(30, 40, 90, 0.14), 0 2px 6px rgba(30, 40, 90, 0.05);
+  --kx-glass-selected: rgb(11 99 206 / 0.1);
+}
+/* Light from the pointer: nothing at all when it is off. */
+html[data-material="glass"] {
+  --kx-glass-face: linear-gradient(transparent, transparent);
+  --kx-glass-rim-light: linear-gradient(transparent, transparent);
+}
+html[data-material="glass"][data-glass-light="on"] {
+  --kx-glass-face: radial-gradient(
+    380px circle at var(--kx-px) var(--kx-py),
+    var(--kx-glass-glow),
+    transparent 65%
+  );
+  --kx-glass-rim-light: radial-gradient(
+    180px circle at var(--kx-px) var(--kx-py),
+    var(--kx-glass-glint),
+    transparent 70%
+  );
 }
 
-html[data-material="glass"] .kx-card,
-html[data-material="glass"] .glass-card,
-html[data-material="glass"] .glass-card-thin,
-html[data-material="glass"] .glass-card-vibrant,
-html[data-material="glass"] .glass-card-hero,
-html[data-material="glass"] .surface-content,
-html[data-material="glass"] .k-card,
-html[data-material="glass"] .k-card-action {
-  background: var(--kx-glass-sheen), var(--kx-glass-fill);
+/* The panes. */
+html[data-material="glass"]
+  :is(
+    .kx-card,
+    .glass-card,
+    .glass-card-thin,
+    .glass-card-vibrant,
+    .glass-card-hero,
+    .surface-content,
+    .k-card,
+    .k-card-action,
+    .kx-tile
+  ) {
+  position: relative;
+  background:
+    var(--kx-glass-face) fixed,
+    var(--kx-glass-sheen),
+    var(--kx-glass-fill);
   border-color: var(--kx-glass-edge);
   box-shadow:
     inset 0 1px 0 0 var(--kx-glass-spec),
+    var(--kx-glass-depth),
     var(--kx-glass-shadow);
+}
+/* The bevelled rim, with its glint. */
+html[data-material="glass"]
+  :is(
+    .kx-card,
+    .glass-card,
+    .glass-card-thin,
+    .glass-card-vibrant,
+    .glass-card-hero,
+    .surface-content,
+    .k-card,
+    .k-card-action,
+    .kx-tile
+  )::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  padding: 1px;
+  box-sizing: border-box;
+  pointer-events: none;
+  background:
+    var(--kx-glass-rim-light) fixed,
+    var(--kx-glass-rim);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
 }
 html[data-material="glass"] .kx-raised,
 html[data-material="glass"] .kx-action {
-  background: var(--kx-glass-sheen), var(--kx-glass-fill-raised);
+  background:
+    var(--kx-glass-face) fixed,
+    var(--kx-glass-sheen),
+    var(--kx-glass-fill-raised);
   border-color: var(--kx-glass-edge-strong);
+  box-shadow:
+    inset 0 1px 0 0 var(--kx-glass-spec),
+    var(--kx-glass-depth);
 }
 html[data-material="glass"] .kx-action-primary {
-  background: var(--kx-glass-sheen), var(--kx-glass-selected);
+  background:
+    var(--kx-glass-face) fixed,
+    var(--kx-glass-sheen),
+    var(--kx-glass-selected);
 }
 html[data-material="glass"] .glass-card-selected,
 html[data-material="glass"] .kx-list-item[aria-current="true"] {
-  background: var(--kx-glass-sheen), var(--kx-glass-selected);
+  background:
+    var(--kx-glass-face) fixed,
+    var(--kx-glass-sheen),
+    var(--kx-glass-selected);
 }
 html[data-material="glass"] .k-card-action:hover {
-  background: var(--kx-glass-sheen), var(--kx-glass-fill-raised);
+  background:
+    var(--kx-glass-face) fixed,
+    var(--kx-glass-sheen),
+    var(--kx-glass-fill-raised);
 }
 html[data-material="glass"] .kx-library {
   background: var(--kx-glass-fill);
 }
+/* A selected tile keeps its accent edge over the rim. */
+html[data-material="glass"] .kx-tile[aria-checked="true"] {
+  border-color: var(--kx-accent);
+}
 
-/* Frost the cards only where there is something behind them to frost. */
-html[data-material="glass"][data-bg] .kx-card,
-html[data-material="glass"][data-bg] .glass-card,
-html[data-material="glass"][data-bg] .k-card,
-html[data-material="glass"][data-bg] .surface-content {
-  -webkit-backdrop-filter: blur(10px) saturate(150%);
-  backdrop-filter: blur(10px) saturate(150%);
+/* Frost the panes only where there is something behind them to frost. */
+html[data-material="glass"][data-bg]
+  :is(.kx-card, .glass-card, .k-card, .surface-content) {
+  -webkit-backdrop-filter: blur(calc(var(--kx-glass-blur) * 0.6)) saturate(160%);
+  backdrop-filter: blur(calc(var(--kx-glass-blur) * 0.6)) saturate(160%);
 }
 
 /* What floats over content: the sidebar, menus, pop-overs, toasts, dialogs. */
 html[data-material="glass"] .kx-sidebar-surface {
-  background: var(--kx-glass-fill) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(170%);
-  backdrop-filter: blur(24px) saturate(170%);
-  box-shadow: inset -1px 0 0 0 var(--kx-glass-edge);
+  background:
+    var(--kx-glass-face) fixed,
+    var(--kx-glass-fill) !important;
+  -webkit-backdrop-filter: blur(calc(var(--kx-glass-blur) + 6px)) saturate(175%);
+  backdrop-filter: blur(calc(var(--kx-glass-blur) + 6px)) saturate(175%);
+  box-shadow:
+    inset -1px 0 0 0 var(--kx-glass-edge-strong),
+    inset -2px 0 0 0 var(--kx-glass-edge);
 }
 html[data-material="glass"] .kx-menu,
 html[data-material="glass"] .kx-pop,
 html[data-material="glass"] .glass-card-thick {
   background: var(--kx-glass-sheen), var(--kx-glass-float);
   border-color: var(--kx-glass-edge-strong);
-  -webkit-backdrop-filter: blur(22px) saturate(170%);
-  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(calc(var(--kx-glass-blur) + 8px)) saturate(175%);
+  backdrop-filter: blur(calc(var(--kx-glass-blur) + 8px)) saturate(175%);
+  box-shadow:
+    inset 0 1px 0 0 var(--kx-glass-spec),
+    var(--kx-glass-shadow);
+}
+
+/* ---- Motion ------------------------------------------------------------------
+   data-motion on <html>: smooth (default), fast or minimal. appearance.ts
+   writes "minimal" whenever Windows has animation effects off, so the
+   reduced-motion rules elsewhere and this one always agree.
+   The duration tokens every component already uses (kx.css --kx-fast and
+   --kx-base, App.css --motion-*) are retuned here, so one choice reaches
+   every button, menu and row without touching them. Progress bars and
+   spinners are never stopped: they tell you something is happening. */
+html[data-motion="smooth"] {
+  --kx-fast: 150ms;
+  --kx-base: 240ms;
+  --motion-fast: 150ms;
+  --motion-base: 240ms;
+  --kx-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-motion="fast"] {
+  --kx-fast: 70ms;
+  --kx-base: 110ms;
+  --motion-fast: 70ms;
+  --motion-base: 110ms;
+  --kx-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+html[data-motion="minimal"] {
+  --kx-fast: 0ms;
+  --kx-base: 0ms;
+  --motion-fast: 0ms;
+  --motion-base: 0ms;
+}
+
+/* Smooth: a page settles into place, then its parts follow one after the
+   other, a beat apart. Only the first few, so long pages never wait. */
+@keyframes kx-page-settle {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.997);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes kx-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes kx-fade {
+  from {
+    opacity: 0;
+  }
+}
+html[data-motion="smooth"] .korero-page {
+  animation: kx-page-settle 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-motion="smooth"] .kx-page > div > :nth-child(-n + 6) {
+  animation: kx-rise 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html[data-motion="smooth"] .kx-page > div > :nth-child(2) {
+  animation-delay: 45ms;
+}
+html[data-motion="smooth"] .kx-page > div > :nth-child(3) {
+  animation-delay: 90ms;
+}
+html[data-motion="smooth"] .kx-page > div > :nth-child(4) {
+  animation-delay: 135ms;
+}
+html[data-motion="smooth"] .kx-page > div > :nth-child(5) {
+  animation-delay: 180ms;
+}
+html[data-motion="smooth"] .kx-page > div > :nth-child(6) {
+  animation-delay: 225ms;
+}
+/* Things you press give a little. */
+html[data-motion="smooth"]
+  :is(.kx-btn, .kx-tile, .kx-action):not(:disabled):active,
+html[data-motion="fast"]
+  :is(.kx-btn, .kx-tile, .kx-action):not(:disabled):active {
+  transform: scale(0.97);
+}
+html[data-motion="smooth"] .kx-btn,
+html[data-motion="fast"] .kx-btn {
+  transition:
+    background-color var(--kx-fast) var(--kx-ease),
+    border-color var(--kx-fast) var(--kx-ease),
+    color var(--kx-fast) var(--kx-ease),
+    transform var(--kx-fast) var(--kx-ease);
+}
+html[data-motion="smooth"] .kx-tile:not([aria-checked="true"]):hover,
+html[data-motion="smooth"] .kx-action:not(:disabled):hover {
+  transform: translateY(-2px);
+}
+html[data-motion="smooth"] .kx-action {
+  transition:
+    background-color var(--kx-base) var(--kx-ease),
+    border-color var(--kx-base) var(--kx-ease),
+    box-shadow var(--kx-base) var(--kx-ease),
+    transform var(--kx-base) var(--kx-ease);
+}
+
+/* Fast: the page fades in, nothing more. */
+html[data-motion="fast"] .korero-page {
+  animation: kx-fade 140ms ease-out;
+}
+
+/* Minimal: nothing decorative moves. */
+html[data-motion="minimal"]
+  :is(.korero-page, .kx-menu, .kx-pop, .kx-slide-in, .kx-tile-check) {
+  animation: none;
+}
+html[data-motion="minimal"] .kx-action-primary::after,
+html[data-motion="minimal"]
+  .glass-card-interactive.glass-card-selected::before {
+  animation: none;
+  --kx-rim-angle: 200deg;
 }
 
 /* ---- Changing the look ---------------------------------------------------------
-   appearance.ts cross-fades the window with a view transition; keep it short
-   (the motion budget in App.css) and skip it for reduced motion. */
+   appearance.ts cross-fades the window with a view transition, at the pace of
+   the motion setting, and skips it for minimal. */
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 240ms;
-  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation-duration: 320ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-motion="fast"]::view-transition-old(root),
+html[data-motion="fast"]::view-transition-new(root) {
+  animation-duration: 120ms;
 }
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(root),
@@ -717,13 +976,6 @@ html[data-neon="on"] .kx-tile[aria-checked="true"] {
   box-shadow:
     0 0 0 1px var(--kx-accent),
     0 0 18px 0 rgba(90, 176, 255, 0.2);
-}
-html[data-material="glass"] .kx-tile {
-  background: var(--kx-glass-sheen), var(--kx-glass-fill);
-  border-color: var(--kx-glass-edge);
-}
-html[data-material="glass"] .kx-tile[aria-checked="true"] {
-  border-color: var(--kx-accent);
 }
 .kx-tile-preview {
   position: relative;
@@ -790,7 +1042,7 @@ html[data-material="glass"] .kx-tile[aria-checked="true"] {
   --pv-edge: #2a2a2e;
   --pv-ink: rgba(235, 235, 245, 0.34);
   --pv-ink-strong: rgba(235, 235, 245, 0.7);
-  --pv-glass: rgba(26, 26, 31, 0.38);
+  --pv-glass: rgb(26 26 31 / calc(0.66 - var(--pv-clarity, 0.5) * 0.5));
   --pv-glass-edge: rgba(255, 255, 255, 0.12);
   --pv-spec: rgba(255, 255, 255, 0.16);
   --pv-sheen: rgba(255, 255, 255, 0.09);
@@ -812,7 +1064,7 @@ html[data-material="glass"] .kx-tile[aria-checked="true"] {
   --pv-edge: #dcdce2;
   --pv-ink: rgba(60, 60, 67, 0.22);
   --pv-ink-strong: rgba(28, 28, 30, 0.6);
-  --pv-glass: rgba(255, 255, 255, 0.4);
+  --pv-glass: rgb(255 255 255 / calc(0.72 - var(--pv-clarity, 0.5) * 0.5));
   --pv-glass-edge: rgba(60, 60, 67, 0.1);
   --pv-spec: rgba(255, 255, 255, 0.95);
   --pv-sheen: rgba(255, 255, 255, 0.6);
@@ -911,4 +1163,100 @@ html[data-material="glass"] .kx-tile[aria-checked="true"] {
   position: absolute;
   inset: 0;
   clip-path: polygon(62% 0, 100% 0, 100% 100%, 38% 100%);
+}
+
+/* Motion tiles: a card sliding into a small window at that setting's pace.
+   It plays while the tile is hovered or focused, and once when chosen. */
+.kx-mv[data-mv="smooth"] {
+  --mv-loop: 1800ms;
+  --mv-once: 720ms;
+  --mv-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --mv-gap: 110ms;
+}
+.kx-mv[data-mv="fast"] {
+  --mv-loop: 1100ms;
+  --mv-once: 220ms;
+  --mv-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --mv-gap: 35ms;
+}
+@keyframes kx-mv-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@keyframes kx-mv-smooth {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  40%,
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes kx-mv-fast {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  20%,
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+.kx-tile[aria-checked="true"] .kx-mv:not([data-mv="minimal"]) .kx-mv-card {
+  animation: kx-mv-in var(--mv-once) var(--mv-ease) both;
+}
+.kx-tile:is(:hover, :focus-visible) .kx-mv[data-mv="smooth"] .kx-mv-card {
+  animation: kx-mv-smooth var(--mv-loop) var(--mv-ease) infinite both;
+}
+.kx-tile:is(:hover, :focus-visible) .kx-mv[data-mv="fast"] .kx-mv-card {
+  animation: kx-mv-fast var(--mv-loop) var(--mv-ease) infinite both;
+}
+.kx-mv .kx-mv-card-2 {
+  animation-delay: var(--mv-gap) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kx-mv .kx-mv-card {
+    animation: none !important;
+  }
+}
+
+/* The glass controls under the Surfaces tiles. */
+.kx-glass-panel {
+  animation: kx-rise var(--kx-base) var(--kx-ease);
+}
+.kx-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--kx-accent) 0 var(--kx-range-fill, 50%),
+    var(--kx-hairline) var(--kx-range-fill, 50%) 100%
+  );
+  cursor: pointer;
+}
+.kx-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.35),
+    0 0 0 3px rgba(11, 99, 206, 0.25);
+  transition: transform var(--kx-fast) var(--kx-ease);
+}
+.kx-range:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+.kx-range:focus-visible {
+  outline: 2px solid var(--kx-accent-ink);
+  outline-offset: 4px;
 }

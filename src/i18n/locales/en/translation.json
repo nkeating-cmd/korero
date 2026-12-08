@@ -279,9 +279,36 @@
         },
         "hints": {
           "solid": "Opaque and quiet. Nothing behind shows through.",
-          "glass": "Translucent panes with a lit edge, frosted over the background."
+          "glass": "Translucent panes with a lit, bevelled edge that catches the light."
         },
-        "plainNote": "Liquid glass shows best over a background. With Plain, the panes have nothing behind them to catch."
+        "plainNote": "Liquid glass shows best over a background. With Plain, the panes have nothing behind them to catch.",
+        "clarity": {
+          "title": "Clarity",
+          "description": "How much of the background shows through the glass.",
+          "frosted": "Frosted",
+          "clear": "Clear",
+          "value": "{{value}}% clear"
+        },
+        "light": {
+          "title": "Light follows the pointer",
+          "description": "Glass edges and faces catch a soft light where your pointer is.",
+          "still": "Glass edges and faces catch a soft light where your pointer is. Off while motion is Minimal."
+        }
+      },
+      "motion": {
+        "title": "Motion",
+        "description": "How pages, menus and changes move.",
+        "options": {
+          "smooth": "Smooth",
+          "fast": "Fast",
+          "minimal": "Minimal"
+        },
+        "hints": {
+          "smooth": "Gentle, unhurried transitions. Pages settle into place.",
+          "fast": "Quick and crisp. Everything still moves, in half the time.",
+          "minimal": "Changes happen at once. Progress still shows."
+        },
+        "systemStill": "Windows has animation effects turned off, so Kōrero keeps motion minimal. Your choice here applies when they are back on."
       },
       "effects": {
         "title": "Effects",

@@ -2,8 +2,12 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 
 // Minimal stand-ins for the browser globals appearance.ts touches.
 const store = new Map<string, string>();
-const html = { dataset: {} as Record<string, string | undefined> };
+const html = {
+  dataset: {} as Record<string, string | undefined>,
+  style: { setProperty: () => {} },
+};
 let osDark = true;
+let osStill = false;
 (globalThis as Record<string, unknown>).localStorage = {
   getItem: (k: string) => store.get(k) ?? null,
   setItem: (k: string, v: string) => void store.set(k, v),
@@ -11,10 +15,15 @@ let osDark = true;
 (globalThis as Record<string, unknown>).document = { documentElement: html };
 (globalThis as Record<string, unknown>).window = {
   matchMedia: (q: string) => ({
-    matches: q.includes("dark") ? osDark : false,
+    matches: q.includes("dark")
+      ? osDark
+      : q.includes("reduced-motion")
+        ? osStill
+        : false,
     addEventListener: () => {},
   }),
   addEventListener: () => {},
+  removeEventListener: () => {},
 };
 
 const {
@@ -39,6 +48,7 @@ describe("appearance", () => {
   beforeEach(() => {
     store.clear();
     osDark = true;
+    osStill = false;
     for (const k of Object.keys(html.dataset)) delete html.dataset[k];
   });
 
@@ -49,6 +59,8 @@ describe("appearance", () => {
       theme: "dark",
       material: "solid",
       neon: "on",
+      motion: "smooth",
+      glassLight: "off",
     });
   });
 
@@ -95,6 +107,37 @@ describe("appearance", () => {
     // The background key stays the one 1.55 used, so going back keeps it.
     setAppearance({ background: "dusk" });
     expect(store.get("korero.background")).toBe("dusk");
+  });
+
+  test("motion: Windows asking for less always means minimal", () => {
+    startAppearance();
+    setAppearance({ motion: "fast" });
+    expect(html.dataset.motion).toBe("fast");
+    osStill = true;
+    setAppearance({ motion: "smooth" });
+    expect(html.dataset.motion).toBe("minimal");
+    // The choice itself is kept for when animations are back on.
+    expect(store.get("korero.motion")).toBe("smooth");
+  });
+
+  test("glass light only runs with glass, the light on and motion allowed", () => {
+    startAppearance();
+    setAppearance({ material: "glass", glassLight: true, motion: "smooth" });
+    expect(html.dataset.glassLight).toBe("on");
+    setAppearance({ motion: "minimal" });
+    expect(html.dataset.glassLight).toBe("off");
+    setAppearance({ motion: "smooth", glassLight: false });
+    expect(html.dataset.glassLight).toBe("off");
+    setAppearance({ glassLight: true, material: "solid" });
+    expect(html.dataset.glassLight).toBe("off");
+  });
+
+  test("clarity is kept between 0 and 100", () => {
+    startAppearance();
+    setAppearance({ glassClarity: 140 });
+    expect(readAppearance().glassClarity).toBe(100);
+    store.set("korero.glassClarity", "nonsense");
+    expect(readAppearance().glassClarity).toBe(50);
   });
 
   test("applying is safe to repeat", () => {
