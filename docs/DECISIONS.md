@@ -6,8 +6,8 @@ in the Kōrero claude.ai project), where some carried older labels (shown in bra
 
 - **Status:** `Proposed` (written down, not decided; binds nothing), `Accepted`, `Superseded by D-NNN` or
   `Withdrawn`. The code follows `Accepted` rows only.
-- **Adding a row:** it goes in the same PR as the change it records. Take the next free number on `korero/main`
-  when the PR is ready to merge, not when drafting.
+- **Adding a row:** it goes in the same PR as the change it records. Take the next free number on `origin/main`
+  (the Kōrero fork's `main`) when the PR is ready to merge, not when drafting.
 - **Product order** (what to build next) lives in `docs/PRODUCT.md`, not here.
 
 | # | Date | Status | Decision | Why | Alternatives rejected | Revisit when |
