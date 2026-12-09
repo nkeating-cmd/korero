@@ -90,8 +90,16 @@
         "description": "Přesný vícejazyčný. 25 evropských jazyků. Podporuje překlad."
       },
       "cohere-int8": {
-        "name": "Cohere",
+        "name": "Cohere Transcribe 1 (March 2026)",
         "description": "Velký, pomalejší, ale velmi přesný vícejazyčný model."
+      },
+      "cohere-transcribe-2-int8": {
+        "name": "Cohere Transcribe 2 (Dec 2026)",
+        "description": "Nejnovější a nejpřesnější model od Cohere. 14 jazyků. Velký; nejlépe s grafickou kartou."
+      },
+      "cohere-transcribe-2-nano-int8": {
+        "name": "Cohere Transcribe 2 Nano (Dec 2026)",
+        "description": "Malý Transcribe 2. 14 jazyků. Přesný a rychle se načítá."
       }
     },
     "errors": {

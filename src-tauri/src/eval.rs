@@ -17,9 +17,9 @@
 //! Exit codes: 0 ok · 2 clap · 3 model missing · 4 WAV unreadable ·
 //! 5 engine error (JSON still written with `error`) · 6 refused to overwrite.
 
-use crate::cli::{CliArgs, EvalMatcher, EvalPromptMode, EvalToggle};
+use crate::cli::{CliArgs, EvalAccelerator, EvalMatcher, EvalPromptMode, EvalToggle};
 use crate::managers::transcription::TranscriptionManager;
-use crate::settings::{AppSettings, BiasPromptShape, WordMatching};
+use crate::settings::{AppSettings, BiasPromptShape, OrtAcceleratorSetting, WordMatching};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -69,6 +69,13 @@ pub fn apply_overrides(settings: &mut AppSettings, args: &CliArgs) {
     }
     if let Some(wf) = args.written_forms {
         settings.written_forms_enabled = matches!(wf, EvalToggle::On);
+    }
+    match args.accelerator {
+        Some(EvalAccelerator::Cpu) => settings.ort_accelerator = OrtAcceleratorSetting::Cpu,
+        Some(EvalAccelerator::Directml) => {
+            settings.ort_accelerator = OrtAcceleratorSetting::DirectMl
+        }
+        None => {}
     }
     // Never touch the network or the LLM in an eval run.
     settings.update_checks_enabled = false;
@@ -206,8 +213,54 @@ fn write_json(out: &Path, result: &EvalResult) -> Result<(), String> {
 /// The whole run. Returns the process exit code. Called via
 /// `tauri::async_runtime::block_on` from a std thread in `lib.rs` (RT #7).
 pub async fn run(app: AppHandle, args: CliArgs) -> i32 {
-    let wav = args.eval_transcribe.clone().expect("eval flag present");
+    let input = args.eval_transcribe.clone().expect("eval flag present");
     let out = args.out.clone().expect("clap requires --out");
+    // Kōrero 1.57: a .txt input is a list of WAV paths, one per line, and --out a
+    // directory that gets one <stem>.json each. The model loads once, so a
+    // corpus costs one load instead of one per file. Exit code: the first
+    // non-zero code of any file, else 0.
+    if input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+    {
+        let list = match std::fs::read_to_string(&input) {
+            Ok(t) => t,
+            Err(e) => {
+                log::error!("eval: cannot read list {}: {e}", input.display());
+                return EXIT_WAV_UNREADABLE;
+            }
+        };
+        if let Err(e) = std::fs::create_dir_all(&out) {
+            log::error!("eval: cannot create {}: {e}", out.display());
+            return EXIT_REFUSED_OVERWRITE;
+        }
+        let mut worst = EXIT_OK;
+        let mut loaded = false;
+        for line in list.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let wav = PathBuf::from(line);
+            let stem = wav
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let code = run_one(&app, &args, wav, out.join(format!("{stem}.json")), loaded).await;
+            loaded = loaded || code == EXIT_OK || code == EXIT_ENGINE_ERROR;
+            if worst == EXIT_OK {
+                worst = code;
+            }
+        }
+        return worst;
+    }
+    run_one(&app, &args, input, out, false).await
+}
+
+async fn run_one(
+    app: &AppHandle,
+    args: &CliArgs,
+    wav: PathBuf,
+    out: PathBuf,
+    already_loaded: bool,
+) -> i32 {
     let model = args.model.clone().expect("clap requires --model");
 
     let mut forbidden: Vec<PathBuf> = vec![sandbox_dir()];
@@ -219,7 +272,7 @@ pub async fn run(app: AppHandle, args: CliArgs) -> i32 {
         return EXIT_REFUSED_OVERWRITE;
     }
 
-    let settings = crate::settings::get_settings(&app);
+    let settings = crate::settings::get_settings(app);
     let mut result = EvalResult {
         schema: 1,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -272,10 +325,12 @@ pub async fn run(app: AppHandle, args: CliArgs) -> i32 {
     }
 
     let t0 = Instant::now();
-    if let Err(e) = tm.load_model(&model) {
-        result.error = Some(format!("load_model failed: {e}"));
-        let _ = write_json(&out, &result);
-        return EXIT_MODEL_MISSING;
+    if !already_loaded {
+        if let Err(e) = tm.load_model(&model) {
+            result.error = Some(format!("load_model failed: {e}"));
+            let _ = write_json(&out, &result);
+            return EXIT_MODEL_MISSING;
+        }
     }
     result.load_ms = t0.elapsed().as_millis();
 

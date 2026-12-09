@@ -90,8 +90,16 @@
         "description": "Точна багатомовна. 25 європейських мов. Підтримує переклад."
       },
       "cohere-int8": {
-        "name": "Cohere",
+        "name": "Cohere Transcribe 1 (March 2026)",
         "description": "Велика, повільніша, але дуже точна багатомовна модель."
+      },
+      "cohere-transcribe-2-int8": {
+        "name": "Cohere Transcribe 2 (Dec 2026)",
+        "description": "Найновіша й найточніша модель Cohere. 14 мов. Велика; найкраще з відеокартою."
+      },
+      "cohere-transcribe-2-nano-int8": {
+        "name": "Cohere Transcribe 2 Nano (Dec 2026)",
+        "description": "Компактна Transcribe 2. 14 мов. Точна й швидко завантажується."
       }
     },
     "errors": {

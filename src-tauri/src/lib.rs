@@ -6,6 +6,7 @@ pub mod audio_toolkit;
 pub mod cli;
 mod cleanup_failure; // Kōrero 1.49: why a clean-up did not land
 mod clipboard;
+mod cohere2; // Kōrero 1.57: Cohere Transcribe 2 engine (own ONNX export)
 mod commands;
 mod crash; // Kōrero (v1.12.0): global panic hook + crash report files
 mod corrections; // Kōrero (v1.15.0): user-taught transcription corrections
@@ -1140,6 +1141,13 @@ pub fn run(cli_args: CliArgs) {
             // If start_hidden but tray is disabled, we must show the window
             // anyway. Without a tray icon, the dock is the only way back in.
             let tray_available = settings.show_tray_icon && !cli_args.no_tray;
+            // Kōrero 1.57: an evaluation run never opens a window. It used to,
+            // because its sandboxed settings are the defaults (not start_hidden):
+            // every --eval-transcribe run put a Kōrero window on the screen
+            // until it finished, which looked like a broken second Kōrero.
+            if cli_args.is_eval() {
+                return Ok(());
+            }
             if should_force_show || !should_hide || !tray_available {
                 show_main_window(&app_handle);
             }

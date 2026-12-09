@@ -45,6 +45,7 @@ enum LoadedEngine {
     GigaAM(GigaAMModel),
     Canary(CanaryModel),
     Cohere(CohereModel),
+    Cohere2(crate::cohere2::Cohere2Model),
 }
 
 /// RAII guard that clears the `is_loading` flag and notifies waiters on drop.
@@ -467,6 +468,15 @@ impl TranscriptionManager {
                 })?;
                 LoadedEngine::Cohere(engine)
             }
+            EngineType::Cohere2 => {
+                let engine = crate::cohere2::Cohere2Model::load(&model_path).map_err(|e| {
+                    let error_msg =
+                        format!("Failed to load Cohere Transcribe 2 {}: {}", model_id, e);
+                    emit_loading_failed(&error_msg);
+                    anyhow::anyhow!(error_msg)
+                })?;
+                LoadedEngine::Cohere2(engine)
+            }
         };
 
         // Update the current engine and model ID
@@ -812,6 +822,21 @@ impl TranscriptionManager {
                             cohere_engine
                                 .transcribe(&audio, &options)
                                 .map_err(|e| anyhow::anyhow!("Cohere transcription failed: {}", e))
+                        }
+                        LoadedEngine::Cohere2(cohere2_engine) => {
+                            // "auto" (or a language the model lacks) lets it detect.
+                            let lang = if validated_language == "auto" {
+                                None
+                            } else {
+                                Some(validated_language.clone())
+                            };
+                            let options = TranscribeOptions {
+                                language: lang,
+                                ..Default::default()
+                            };
+                            cohere2_engine.transcribe(&audio, &options).map_err(|e| {
+                                anyhow::anyhow!("Cohere Transcribe 2 transcription failed: {}", e)
+                            })
                         }
                     }
                 },

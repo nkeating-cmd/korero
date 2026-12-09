@@ -90,8 +90,16 @@
         "description": "高精度な多言語対応。25のヨーロッパ言語。翻訳対応。"
       },
       "cohere-int8": {
-        "name": "Cohere",
+        "name": "Cohere Transcribe 1 (March 2026)",
         "description": "大型で低速ですが、非常に高精度な多言語モデル。"
+      },
+      "cohere-transcribe-2-int8": {
+        "name": "Cohere Transcribe 2 (Dec 2026)",
+        "description": "Cohere の最新かつ最も正確なモデル。14 言語。大型のため GPU 推奨。"
+      },
+      "cohere-transcribe-2-nano-int8": {
+        "name": "Cohere Transcribe 2 Nano (Dec 2026)",
+        "description": "小型版の Transcribe 2。14 言語。正確で読み込みが速い。"
       }
     },
     "errors": {

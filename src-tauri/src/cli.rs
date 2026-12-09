@@ -73,6 +73,11 @@ pub struct CliArgs {
     #[arg(long, value_enum, requires = "eval_transcribe")]
     pub written_forms: Option<EvalToggle>,
 
+    /// Kōrero 1.57: ONNX accelerator for the run (cpu, directml). Default: the
+    /// app default (auto, which is the CPU on Windows).
+    #[arg(long, value_enum, requires = "eval_transcribe")]
+    pub accelerator: Option<EvalAccelerator>,
+
     /// Directory holding the downloaded models. Required because an eval run
     /// sandboxes its data dir (nothing it does can touch the live install).
     #[arg(long, value_name = "DIR", requires = "eval_transcribe")]
@@ -110,6 +115,13 @@ pub enum EvalMatcher {
     Fuzzy,
     /// Exact-match only (today's Whisper behaviour).
     Exact,
+}
+
+/// ONNX accelerator choice for an eval run.
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvalAccelerator {
+    Cpu,
+    Directml,
 }
 
 /// On/off switch as a CLI value.
