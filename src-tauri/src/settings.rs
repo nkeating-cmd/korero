@@ -1033,6 +1033,9 @@ fn default_post_process_providers() -> Vec<PostProcessProvider> {
         is_local_provider: false,
     });
 
+    // Kōrero 1.56 (security scan): 127.0.0.1, not "localhost". A name can resolve to
+    // ::1 first, where another local account could listen while Ollama sits on
+    // 127.0.0.1 and read the text sent for clean-up. Existing installs keep theirs.
     // Kōrero (v1.1.0): Ollama local inference. Default model gemma3:4b (~4-6 GB RAM,
     // 128K context, GPU-accelerated via DirectML on Windows). User can change the
     // base URL if running Ollama on a non-standard port.
@@ -1042,7 +1045,7 @@ fn default_post_process_providers() -> Vec<PostProcessProvider> {
     providers.push(PostProcessProvider {
         id: "ollama".to_string(),
         label: "Ollama (local)".to_string(),
-        base_url: "http://localhost:11434/v1".to_string(),
+        base_url: "http://127.0.0.1:11434/v1".to_string(),
         allow_base_url_edit: true,
         models_endpoint: Some("/models".to_string()),
         supports_structured_output: false,
@@ -1704,7 +1707,10 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
         // Parse the entire settings object
         match serde_json::from_value::<AppSettings>(settings_value) {
             Ok(mut settings) => {
-                debug!("Found existing settings: {:?}", settings);
+                // Kōrero 1.56 (security scan): the whole struct used to be logged here,
+                // which put known email addresses and learnt transcript fragments in
+                // the log file. Transcript text is never logged.
+                debug!("Found existing settings");
                 let default_settings = get_default_settings();
                 let mut updated = false;
 

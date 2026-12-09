@@ -83,7 +83,7 @@ export const LocalModelSetup: React.FC = () => {
   const focusLater = (r: React.RefObject<HTMLButtonElement | null>) => setTimeout(() => r.current?.focus(), 0);
 
   const ollamaProvider = settings?.post_process_providers?.find((p) => p.id === "ollama");
-  const baseUrl = ollamaProvider?.base_url ?? "http://localhost:11434/v1";
+  const baseUrl = ollamaProvider?.base_url ?? "http://127.0.0.1:11434/v1";
   const local = isLoopbackUrl(baseUrl);
   const installed = postProcessModelOptions["ollama"] ?? [];
   const busy = BUSY.includes(job.step);
