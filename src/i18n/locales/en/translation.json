@@ -91,8 +91,16 @@
         "description": "Accurate multilingual. 25 European languages. Supports translation."
       },
       "cohere-int8": {
-        "name": "Cohere",
-        "description": "A large, slower, but very accurate multilingual model."
+        "name": "Cohere Transcribe 1 (March 2026)",
+        "description": "The first Cohere model (March 2026). Superseded by Cohere Transcribe 2."
+      },
+      "cohere-transcribe-2-int8": {
+        "name": "Cohere Transcribe 2 (Dec 2026)",
+        "description": "Cohere's newest and most accurate model. 14 languages. Large; runs on the processor."
+      },
+      "cohere-transcribe-2-nano-int8": {
+        "name": "Cohere Transcribe 2 Nano (Dec 2026)",
+        "description": "The small Transcribe 2. 14 languages. Accurate, and the quickest model here."
       }
     },
     "errors": {

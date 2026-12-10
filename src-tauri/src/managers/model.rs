@@ -17,6 +17,17 @@ use std::time::{Duration, Instant};
 use tar::Archive;
 use tauri::{AppHandle, Emitter, Manager};
 
+/// Kōrero 1.57: where the Cohere Transcribe 2 archives are served from, and what they hash to.
+/// The archives are made by `scripts/cohere2/package.ps1`.
+const COHERE2_BASE_URL: &str =
+    "https://github.com/nkeating-cmd/korero/releases/download/models-cohere2";
+const COHERE2_SIZE_MB: u64 = 1873;
+const COHERE2_SHA256: &str =
+    "95ea92f602702b7efdceb8603ae727c2969c085e7fb0e67b459eb40ecb178d63";
+const COHERE2_NANO_SIZE_MB: u64 = 417;
+const COHERE2_NANO_SHA256: &str =
+    "6711556031fd5f4dedf9fa0c8e7f88e6a2b4b3b052db1eaaa397dc575abc6700";
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub enum EngineType {
     Whisper,
@@ -27,6 +38,8 @@ pub enum EngineType {
     GigaAM,
     Canary,
     Cohere,
+    /// Kōrero 1.57: Cohere Transcribe 2 (2B and Nano), Kōrero's own ONNX export.
+    Cohere2,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -589,8 +602,10 @@ impl ModelManager {
             "cohere-int8".to_string(),
             ModelInfo {
                 id: "cohere-int8".to_string(),
-                name: "Cohere".to_string(),
-                description: "A large, slower, but very accurate multilingual model.".to_string(),
+                name: "Cohere Transcribe 1 (March 2026)".to_string(),
+                description:
+                    "The first Cohere model (March 2026). Superseded by Cohere Transcribe 2."
+                        .to_string(),
                 filename: "cohere-int8".to_string(),
                 url: Some("https://blob.handy.computer/cohere-int8.tar.gz".to_string()),
                 sha256: Some(
@@ -606,11 +621,62 @@ impl ModelManager {
                 speed_score: 0.60,
                 supports_translation: false,
                 is_recommended: false,
-                supported_languages: cohere_languages,
+                supported_languages: cohere_languages.clone(),
                 supports_language_selection: true,
                 is_custom: false,
             },
         );
+
+        // Kōrero 1.57: Cohere Transcribe 2 (7 Dec 2026, Apache 2.0). Kōrero's own int8
+        // ONNX export of CohereLabs/cohere-transcribe-2.0 and -nano (scripts/cohere2/).
+        // Same 14 languages as the first Cohere model.
+        // KORERO-COHERE2-HOSTING: archives on the fork's "models-cohere2" release
+        // (made with scripts/cohere2/package.py, one top folder named after the id).
+        for (id, name, description, size_mb, sha, accuracy, speed) in [
+            (
+                "cohere-transcribe-2-int8",
+                "Cohere Transcribe 2 (Dec 2026)",
+                "Cohere's newest and most accurate model. 14 languages. Large; runs on the processor.",
+                COHERE2_SIZE_MB,
+                COHERE2_SHA256,
+                0.93,
+                0.75,
+            ),
+            (
+                "cohere-transcribe-2-nano-int8",
+                "Cohere Transcribe 2 Nano (Dec 2026)",
+                "The small Transcribe 2. 14 languages. Accurate, and the quickest model here.",
+                COHERE2_NANO_SIZE_MB,
+                COHERE2_NANO_SHA256,
+                0.88,
+                0.90,
+            ),
+        ] {
+            available_models.insert(
+                id.to_string(),
+                ModelInfo {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    description: description.to_string(),
+                    filename: id.to_string(),
+                    url: Some(format!("{COHERE2_BASE_URL}/{id}.tar.gz")),
+                    sha256: Some(sha.to_string()),
+                    size_mb,
+                    is_downloaded: false,
+                    is_downloading: false,
+                    partial_size: 0,
+                    is_directory: true,
+                    engine_type: EngineType::Cohere2,
+                    accuracy_score: accuracy,
+                    speed_score: speed,
+                    supports_translation: false,
+                    is_recommended: false,
+                    supported_languages: cohere_languages.clone(),
+                    supports_language_selection: true,
+                    is_custom: false,
+                },
+            );
+        }
 
         // Auto-discover custom Whisper models (.bin files) in the models directory
         if let Err(e) = Self::discover_custom_whisper_models(&models_dir, &mut available_models) {

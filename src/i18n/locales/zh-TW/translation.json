@@ -90,8 +90,16 @@
         "description": "準確的多語言模型。25種歐洲語言。支援翻譯。"
       },
       "cohere-int8": {
-        "name": "Cohere",
+        "name": "Cohere Transcribe 1 (March 2026)",
         "description": "大型模型，速度較慢，但多語言辨識非常準確。"
+      },
+      "cohere-transcribe-2-int8": {
+        "name": "Cohere Transcribe 2 (Dec 2026)",
+        "description": "Cohere 最新、最準確的模型。支援 14 種語言。體積大，在處理器上執行。"
+      },
+      "cohere-transcribe-2-nano-int8": {
+        "name": "Cohere Transcribe 2 Nano (Dec 2026)",
+        "description": "小型版 Transcribe 2。支援 14 種語言。準確，且是這裡最快的模型。"
       }
     },
     "errors": {
