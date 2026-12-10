@@ -343,6 +343,14 @@ async meetingDirsInfo() : Promise<Result<string, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async meetingStorageUsage() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_storage_usage") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async meetingExportTranscriptTo(path: string, content: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_export_transcript_to", { path, content }) };

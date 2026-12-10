@@ -584,6 +584,7 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             settings::set_meeting_export_dir,
             settings::set_tts_engine_dir, // Kōrero 1.44: voice engine folder (Models)
             meeting::meeting_dirs_info,
+            meeting::meeting_storage_usage,
             meeting::meeting_export_transcript_to,
             meeting::meeting_save_audio_brief_to, // Kōrero 1.54.1 (audit F2)
             meeting::meeting_move_recordings,

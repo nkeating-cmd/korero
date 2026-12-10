@@ -508,3 +508,28 @@ export const nearestSegment = (
   }
   return best;
 };
+
+/**
+ * Kōrero 1.56.1: a size the way Windows Explorer shows it (1 KB = 1,024 bytes),
+ * so the total matches what a person sees when they look at the folder.
+ */
+export const fmtBytes = (bytes: number): string => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = bytes / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+};
+
+/** What `meeting_storage_usage` reports. */
+export type StorageUsage = {
+  libraryBytes: number;
+  meetingAudioBytes: number;
+  dictationAudioBytes: number;
+  modelsBytes: number;
+  totalBytes: number;
+};

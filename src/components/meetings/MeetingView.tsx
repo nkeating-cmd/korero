@@ -117,8 +117,14 @@ export const MeetingView: React.FC<{ c: MeetingsController; onBack?: () => void 
             <button
               type="button"
               className="kx-btn kx-btn-ghost kx-btn-sm shrink-0"
-              title="Name this meeting by its topic, using your notes model"
-              disabled={!!c.busy}
+              title={
+                c.namingHere
+                  ? "Naming this meeting. The first try can take a minute or two while your notes model loads."
+                  : "Name this meeting by its topic, using your notes model"
+              }
+              // 1.56.1: not disabled while other work runs. A greyed button that did
+              // nothing read as broken; a click now says what it is waiting for.
+              disabled={c.namingHere}
               onClick={() => void c.onSuggestTitle()}
             >
               {c.namingHere ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
