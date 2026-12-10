@@ -67,6 +67,32 @@ pub(crate) fn should_free_speech_model(
         && !keep_speech_loaded
 }
 
+/// Kōrero 1.56.1: the prompt size the freeing rule judges. A short prompt reads
+/// in seconds only on a model that is already loaded. When Ollama has to load
+/// the model first, it needs the whole graphics card whatever the prompt: on
+/// Legion a title for an older meeting (about 3,000 characters of notes, with
+/// the speech model still loaded) spent 98 s loading gemma4 into 2.6 GB and
+/// 3 min 20 s in all, and the button seemed to do nothing.
+pub(crate) fn chars_for_free_rule(prompt_chars: usize, model_cold: bool) -> usize {
+    if model_cold {
+        prompt_chars.max(FREE_SPEECH_MIN_CHARS)
+    } else {
+        prompt_chars
+    }
+}
+
+/// True when the provider is Kōrero's local Ollama and the model is not loaded
+/// yet (`/api/ps`). Other providers are never "cold" here: we can't tell.
+async fn local_model_is_cold(provider: &crate::settings::PostProcessProvider, model: &str) -> bool {
+    if provider.id != "ollama" || !crate::commands::history::is_loopback_url(&provider.base_url) {
+        return false;
+    }
+    let base = crate::ollama_chat::native_base(&provider.base_url);
+    crate::ollama_chat::loaded_context(&base, model)
+        .await
+        .is_none()
+}
+
 /// Free the speech model's graphics memory before meeting notes or Ask run on
 /// a local AI model (see `TranscriptionManager::release_for_local_llm`).
 fn free_speech_model_for_local_llm(app: &AppHandle, base_url: &str, prompt_chars: usize) {
@@ -1737,6 +1763,75 @@ pub async fn meeting_dirs_info(app: AppHandle) -> Result<String, String> {
     .to_string())
 }
 
+/// Kōrero 1.56.1: bytes in the files under `dir`, counting into folders when
+/// `deep`. Unreadable entries count as nothing. `keep` picks the files.
+fn sum_file_bytes(dir: &std::path::Path, deep: bool, keep: &dyn Fn(&str) -> bool) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for e in entries.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            if deep {
+                total += sum_file_bytes(&e.path(), true, keep);
+            }
+        } else if ft.is_file() && keep(&e.file_name().to_string_lossy()) {
+            total += e.metadata().map(|m| m.len()).unwrap_or(0);
+        }
+    }
+    total
+}
+
+/// The meetings library itself: the store, its backup and temp copies, and the
+/// Markdown files saved beside it. Everything else in the folder is media.
+fn is_library_file(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("meetings.json") || n.ends_with(".md") || n.ends_with(".txt")
+}
+
+/// Kōrero's own media in a recording folder the person chose. That folder may
+/// hold their other files, which are not Kōrero's to count.
+fn is_korero_media(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("meeting-") || n.starts_with("audio-brief-")
+}
+
+/// Kōrero 1.56.1: how much disk Kōrero uses, JSON-encoded like
+/// `meeting_dirs_info`: { libraryBytes, meetingAudioBytes, dictationAudioBytes,
+/// modelsBytes, totalBytes }. Models a local AI runtime such as Ollama keeps
+/// in its own folder are not Kōrero's files and are not counted.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_storage_usage(app: AppHandle) -> Result<String, String> {
+    let default_dir = default_meetings_dir(&app)?;
+    let recording_dir = meetings_dir(&app)?;
+    let data_dir = crate::portable::app_data_dir(&app)
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    let models_dir = crate::portable::models_dir(&app).ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let library = sum_file_bytes(&default_dir, false, &is_library_file);
+        let mut meeting_audio = sum_file_bytes(&default_dir, false, &|n| !is_library_file(n));
+        if recording_dir != default_dir {
+            meeting_audio += sum_file_bytes(&recording_dir, false, &is_korero_media);
+        }
+        let dictation = sum_file_bytes(&data_dir.join("recordings"), true, &|_| true);
+        let models = models_dir
+            .map(|d| sum_file_bytes(&d, true, &|_| true))
+            .unwrap_or(0);
+        serde_json::json!({
+            "libraryBytes": library,
+            "meetingAudioBytes": meeting_audio,
+            "dictationAudioBytes": dictation,
+            "modelsBytes": models,
+            "totalBytes": library + meeting_audio + dictation + models,
+        })
+        .to_string()
+    })
+    .await
+    .map_err(|e| format!("Could not measure storage: {e}"))
+}
+
 /// Kōrero (v1.24.0, paths, decision D4b): one-off move of existing meeting
 /// media (meeting-*.wav + audio-brief-*.mp3) from the DEFAULT folder into the
 /// active custom recording folder. Returns JSON
@@ -1889,7 +1984,12 @@ pub async fn meeting_query(
          transcript. If the answer is not present, say you cannot find it in the meeting."
             .to_string();
     let user = format!("Meeting transcript:\n\n{transcript}\n\n---\nQuestion: {question}");
-    free_speech_model_for_local_llm(&app, &provider.base_url, user.chars().count());
+    let cold = local_model_is_cold(&provider, &model).await;
+    free_speech_model_for_local_llm(
+        &app,
+        &provider.base_url,
+        chars_for_free_rule(user.chars().count(), cold),
+    );
 
     let answer = crate::llm_client::send_chat_completion_with_schema(
         &provider,
@@ -2199,7 +2299,12 @@ async fn stream_notes(
     let user_fallback = user.clone();
     let system_fallback = system.clone();
     let api_key_fallback = api_key.clone();
-    free_speech_model_for_local_llm(app, &provider.base_url, user.chars().count());
+    let cold = local_model_is_cold(provider, model).await;
+    free_speech_model_for_local_llm(
+        app,
+        &provider.base_url,
+        chars_for_free_rule(user.chars().count(), cold),
+    );
     let answer = crate::llm_client::stream_chat_completion(
         provider,
         api_key,
@@ -3609,6 +3714,21 @@ mod korero_143_vram_tests {
     }
 
     #[test]
+    fn a_short_prompt_counts_as_long_when_the_model_must_load_first() {
+        use super::chars_for_free_rule;
+        assert_eq!(chars_for_free_rule(3_000, false), 3_000);
+        assert_eq!(chars_for_free_rule(3_000, true), FREE_SPEECH_MIN_CHARS);
+        assert_eq!(chars_for_free_rule(40_000, true), 40_000);
+        assert!(should_free_speech_model(
+            LOCAL,
+            chars_for_free_rule(3_000, true),
+            false,
+            false,
+            false
+        ));
+    }
+
+    #[test]
     fn keeps_it_for_short_prompts() {
         assert!(!should_free_speech_model(
             LOCAL,
@@ -3617,6 +3737,37 @@ mod korero_143_vram_tests {
             false,
             false
         ));
+    }
+}
+
+#[cfg(test)]
+mod storage_usage_tests {
+    use super::{is_korero_media, is_library_file, sum_file_bytes};
+
+    #[test]
+    fn sorts_library_files_from_media() {
+        assert!(is_library_file("meetings.json"));
+        assert!(is_library_file("meetings.json.bak"));
+        assert!(is_library_file("Customs 181126-2026-11-18.md"));
+        assert!(!is_library_file("meeting-20261118-121154-you.wav"));
+        assert!(is_korero_media("meeting-20261118-121154-you.wav"));
+        assert!(is_korero_media("audio-brief-1795913077499.wav"));
+        assert!(!is_korero_media("holiday.mp4"));
+    }
+
+    #[test]
+    fn adds_up_files_and_only_goes_deep_when_asked() {
+        let dir = std::env::temp_dir().join(format!("korero-usage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("meetings.json"), vec![0u8; 10]).unwrap();
+        std::fs::write(dir.join("meeting-1-you.wav"), vec![0u8; 100]).unwrap();
+        std::fs::write(dir.join("sub").join("model.bin"), vec![0u8; 1000]).unwrap();
+        assert_eq!(sum_file_bytes(&dir, false, &|_| true), 110);
+        assert_eq!(sum_file_bytes(&dir, true, &|_| true), 1110);
+        assert_eq!(sum_file_bytes(&dir, false, &is_library_file), 10);
+        assert_eq!(sum_file_bytes(&dir.join("missing"), true, &|_| true), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
