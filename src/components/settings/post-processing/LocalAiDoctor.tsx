@@ -61,7 +61,7 @@ export const LocalAiDoctor: React.FC = () => {
   const prevRuntimeStep = useRef(step);
   const fixRef = useRef<HTMLButtonElement>(null);
   const baseUrl =
-    settings?.post_process_providers?.find((p) => p.id === "ollama")?.base_url ?? "http://localhost:11434/v1";
+    settings?.post_process_providers?.find((p) => p.id === "ollama")?.base_url ?? "http://127.0.0.1:11434/v1";
 
   useEffect(() => {
     if (!report && !checking) void check(false);

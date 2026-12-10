@@ -56,6 +56,11 @@ export function speechState(s: SpeechInput): { value: string; detail?: string; l
 
 /** TS twin of `history::is_loopback_url` in Rust: "local" is a property of the URL. */
 export function isLoopbackUrl(baseUrl: string): boolean {
+  // Kōrero 1.56 (security scan): same rule as the Rust twin since 1.46. URL
+  // parsers, reqwest included, read a backslash as a slash, so in
+  // `http://evil.example\@localhost/v1` the host is evil.example. No local
+  // address needs one; refuse rather than guess.
+  if (baseUrl.includes("\\")) return false;
   const s = baseUrl.trim();
   const rest = s.replace(/^https?:\/\//i, "");
   const authority = rest.split(/[/?#]/)[0] ?? "";
