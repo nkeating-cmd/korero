@@ -95,11 +95,11 @@
       },
       "cohere-transcribe-2-int8": {
         "name": "Cohere Transcribe 2 (Dec 2026)",
-        "description": "Coheres nyaste och mest exakta modell. 14 språk. Stor; bäst med grafikkort."
+        "description": "Coheres nyaste och mest exakta modell. 14 språk. Stor; körs på processorn."
       },
       "cohere-transcribe-2-nano-int8": {
         "name": "Cohere Transcribe 2 Nano (Dec 2026)",
-        "description": "Lilla Transcribe 2. 14 språk. Exakt och snabb att ladda."
+        "description": "Lilla Transcribe 2. 14 språk. Exakt och den snabbaste modellen här."
       }
     },
     "errors": {

@@ -95,11 +95,11 @@
       },
       "cohere-transcribe-2-int8": {
         "name": "Cohere Transcribe 2 (Dec 2026)",
-        "description": "Le modèle le plus récent et le plus précis de Cohere. 14 langues. Volumineux ; idéal avec une carte graphique."
+        "description": "Le modèle le plus récent et le plus précis de Cohere. 14 langues. Volumineux ; fonctionne sur le processeur."
       },
       "cohere-transcribe-2-nano-int8": {
         "name": "Cohere Transcribe 2 Nano (Dec 2026)",
-        "description": "Le petit Transcribe 2. 14 langues. Précis et rapide à charger."
+        "description": "Le petit Transcribe 2. 14 langues. Précis, et le modèle le plus rapide de la liste."
       }
     },
     "errors": {

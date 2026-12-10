@@ -95,11 +95,11 @@
       },
       "cohere-transcribe-2-int8": {
         "name": "Cohere Transcribe 2 (Dec 2026)",
-        "description": "O modelo mais recente e preciso da Cohere. 14 idiomas. Grande; melhor com placa de vídeo."
+        "description": "O modelo mais recente e preciso da Cohere. 14 idiomas. Grande; roda no processador."
       },
       "cohere-transcribe-2-nano-int8": {
         "name": "Cohere Transcribe 2 Nano (Dec 2026)",
-        "description": "O Transcribe 2 pequeno. 14 idiomas. Preciso e rápido de carregar."
+        "description": "O Transcribe 2 pequeno. 14 idiomas. Preciso e o modelo mais rápido da lista."
       }
     },
     "errors": {

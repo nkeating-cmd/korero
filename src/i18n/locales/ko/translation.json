@@ -95,11 +95,11 @@
       },
       "cohere-transcribe-2-int8": {
         "name": "Cohere Transcribe 2 (Dec 2026)",
-        "description": "Cohere의 최신이자 가장 정확한 모델. 14개 언어. 용량이 크며 그래픽 카드 사용을 권장합니다."
+        "description": "Cohere의 최신이자 가장 정확한 모델. 14개 언어. 용량이 크며 프로세서에서 실행됩니다."
       },
       "cohere-transcribe-2-nano-int8": {
         "name": "Cohere Transcribe 2 Nano (Dec 2026)",
-        "description": "작은 Transcribe 2. 14개 언어. 정확하고 빠르게 로드됩니다."
+        "description": "작은 Transcribe 2. 14개 언어. 정확하고 목록에서 가장 빠른 모델입니다."
       }
     },
     "errors": {

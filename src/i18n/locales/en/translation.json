@@ -96,11 +96,11 @@
       },
       "cohere-transcribe-2-int8": {
         "name": "Cohere Transcribe 2 (Dec 2026)",
-        "description": "Cohere's newest and most accurate model. 14 languages. Large; best with a graphics card."
+        "description": "Cohere's newest and most accurate model. 14 languages. Large; runs on the processor."
       },
       "cohere-transcribe-2-nano-int8": {
         "name": "Cohere Transcribe 2 Nano (Dec 2026)",
-        "description": "The small Transcribe 2. 14 languages. Accurate and quick to load."
+        "description": "The small Transcribe 2. 14 languages. Accurate, and the quickest model here."
       }
     },
     "errors": {

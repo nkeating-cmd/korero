@@ -95,11 +95,11 @@
       },
       "cohere-transcribe-2-int8": {
         "name": "Cohere Transcribe 2 (Dec 2026)",
-        "description": "Cohere 最新、最準確的模型。支援 14 種語言。體積大，建議搭配顯示卡。"
+        "description": "Cohere 最新、最準確的模型。支援 14 種語言。體積大，在處理器上執行。"
       },
       "cohere-transcribe-2-nano-int8": {
         "name": "Cohere Transcribe 2 Nano (Dec 2026)",
-        "description": "小型版 Transcribe 2。支援 14 種語言。準確且載入快速。"
+        "description": "小型版 Transcribe 2。支援 14 種語言。準確，且是這裡最快的模型。"
       }
     },
     "errors": {

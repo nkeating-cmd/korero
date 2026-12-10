@@ -21,10 +21,12 @@ use tauri::{AppHandle, Emitter, Manager};
 /// The archives are made by `scripts/cohere2/package.ps1`.
 const COHERE2_BASE_URL: &str =
     "https://github.com/nkeating-cmd/korero/releases/download/models-cohere2";
-const COHERE2_SIZE_MB: u64 = 0;
-const COHERE2_SHA256: &str = "TODO";
-const COHERE2_NANO_SIZE_MB: u64 = 0;
-const COHERE2_NANO_SHA256: &str = "TODO";
+const COHERE2_SIZE_MB: u64 = 1873;
+const COHERE2_SHA256: &str =
+    "95ea92f602702b7efdceb8603ae727c2969c085e7fb0e67b459eb40ecb178d63";
+const COHERE2_NANO_SIZE_MB: u64 = 417;
+const COHERE2_NANO_SHA256: &str =
+    "6711556031fd5f4dedf9fa0c8e7f88e6a2b4b3b052db1eaaa397dc575abc6700";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub enum EngineType {
@@ -628,26 +630,26 @@ impl ModelManager {
         // Kōrero 1.57: Cohere Transcribe 2 (7 Dec 2026, Apache 2.0). Kōrero's own int8
         // ONNX export of CohereLabs/cohere-transcribe-2.0 and -nano (scripts/cohere2/).
         // Same 14 languages as the first Cohere model.
-        // KORERO-COHERE2-HOSTING: the archives are not uploaded yet; until they are,
-        // the folder can be placed in the models directory by hand (test builds).
+        // KORERO-COHERE2-HOSTING: archives on the fork's "models-cohere2" release
+        // (made with scripts/cohere2/package.py, one top folder named after the id).
         for (id, name, description, size_mb, sha, accuracy, speed) in [
             (
                 "cohere-transcribe-2-int8",
                 "Cohere Transcribe 2 (Dec 2026)",
-                "Cohere's newest model: the most accurate open model on Hugging Face's leaderboard. Large; best on a graphics card.",
+                "Cohere's newest and most accurate model. 14 languages. Large; runs on the processor.",
                 COHERE2_SIZE_MB,
                 COHERE2_SHA256,
                 0.93,
-                0.55,
+                0.75,
             ),
             (
                 "cohere-transcribe-2-nano-int8",
                 "Cohere Transcribe 2 Nano (Dec 2026)",
-                "The small Transcribe 2: close to the large one's accuracy at a fraction of the size.",
+                "The small Transcribe 2. 14 languages. Accurate, and the quickest model here.",
                 COHERE2_NANO_SIZE_MB,
                 COHERE2_NANO_SHA256,
                 0.88,
-                0.80,
+                0.90,
             ),
         ] {
             available_models.insert(
