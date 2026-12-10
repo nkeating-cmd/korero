@@ -23,11 +23,10 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use ndarray::{Array2, ArrayD, IxDyn};
-use ort::session::{Session, SessionInputValue};
+use ort::session::{builder::GraphOptimizationLevel, Session, SessionInputValue};
 use ort::value::DynValue;
 use serde::Deserialize;
 use transcribe_rs::decode::{load_vocab, parse_byte_token, GreedyDecoder};
-use transcribe_rs::onnx::session::create_session;
 use transcribe_rs::{
     ModelCapabilities, SpeechModel, TranscribeError, TranscribeOptions, TranscriptionResult,
 };
@@ -84,6 +83,16 @@ pub struct Cohere2Model {
     token_to_id: HashMap<String, i64>,
 }
 
+/// Transcribe 2 always runs on the CPU. On DirectML its decoder, whose cache
+/// grows by one token per step, ran 4 to 8 times slower than on the CPU
+/// (Legion, RTX 4080, December 2026), so the app's accelerator setting,
+/// which suits Parakeet, is not applied here.
+fn cpu_session(path: &Path) -> Result<Session, ort::Error> {
+    Session::builder()?
+        .with_optimization_level(GraphOptimizationLevel::Level3)?
+        .commit_from_file(path)
+}
+
 impl Cohere2Model {
     pub fn load(model_dir: &Path) -> Result<Self, TranscribeError> {
         let need = |name: &str| {
@@ -106,12 +115,12 @@ impl Cohere2Model {
             "Loading Cohere Transcribe 2 encoder from {:?}...",
             encoder_path
         );
-        let encoder = create_session(&encoder_path)?;
+        let encoder = cpu_session(&encoder_path)?;
         log::info!(
             "Loading Cohere Transcribe 2 decoder from {:?}...",
             decoder_path
         );
-        let decoder = create_session(&decoder_path)?;
+        let decoder = cpu_session(&decoder_path)?;
 
         // tokens.txt stores the raw pieces ("▁word"); load_vocab turns ▁ into a space,
         // so the lookup table is keyed on what load_vocab returns.
