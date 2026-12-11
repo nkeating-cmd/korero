@@ -29,11 +29,8 @@ pub fn check(base_url: &str) -> Result<(), String> {
     if !crate::commands::history::is_loopback_url(base_url) {
         return Ok(());
     }
-    // Kōrero's own runtime is checked more strictly: its listener must be
-    // the very process Kōrero started (local_runtime::listener_is_child).
-    if crate::local_runtime::could_be_ours(base_url) {
-        return Ok(());
-    }
+    // Kōrero's own runtime passes too (it runs as this account); its start
+    // also checks the listener is the very process Kōrero started.
     let Some(port) = port_of(base_url) else {
         return Ok(());
     };
