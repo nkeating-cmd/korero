@@ -288,14 +288,38 @@ mod tests {
         let me = Some("S-1-5-21-1-2-3-1001");
         let s1 = Some(1);
         assert!(owner_allowed(Some("S-1-5-21-1-2-3-1001"), s1, me));
-        assert!(owner_allowed(Some("S-1-5-18"), Some(0), me), "LocalSystem service");
-        assert!(owner_allowed(Some("S-1-5-20"), Some(0), me), "NetworkService");
-        assert!(owner_allowed(Some("S-1-5-80-123-456"), Some(0), me), "NT SERVICE\\x");
-        assert!(owner_allowed(None, Some(0), me), "unnamed service in session 0");
-        assert!(!owner_allowed(Some("S-1-5-21-1-2-3-1002"), Some(2), me), "another person");
-        assert!(!owner_allowed(Some("S-1-5-21-1-2-3-1002"), Some(0), me), "another person, even in session 0");
-        assert!(!owner_allowed(None, Some(2), me), "unnamed, another person's session");
-        assert!(!owner_allowed(None, None, me), "a process Windows didn't list");
+        assert!(
+            owner_allowed(Some("S-1-5-18"), Some(0), me),
+            "LocalSystem service"
+        );
+        assert!(
+            owner_allowed(Some("S-1-5-20"), Some(0), me),
+            "NetworkService"
+        );
+        assert!(
+            owner_allowed(Some("S-1-5-80-123-456"), Some(0), me),
+            "NT SERVICE\\x"
+        );
+        assert!(
+            owner_allowed(None, Some(0), me),
+            "unnamed service in session 0"
+        );
+        assert!(
+            !owner_allowed(Some("S-1-5-21-1-2-3-1002"), Some(2), me),
+            "another person"
+        );
+        assert!(
+            !owner_allowed(Some("S-1-5-21-1-2-3-1002"), Some(0), me),
+            "another person, even in session 0"
+        );
+        assert!(
+            !owner_allowed(None, Some(2), me),
+            "unnamed, another person's session"
+        );
+        assert!(
+            !owner_allowed(None, None, me),
+            "a process Windows didn't list"
+        );
         assert!(!owner_allowed(Some("S-1-5-21-1-2-3-1001"), s1, None));
     }
 
@@ -314,14 +338,13 @@ mod tests {
         let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = l.local_addr().unwrap().port();
         assert_eq!(win::listener_pids(port), Some(vec![std::process::id()]));
-        assert_eq!(
-            win::listener_pid_v4(port),
-            Some(Some(std::process::id()))
-        );
+        assert_eq!(win::listener_pid_v4(port), Some(Some(std::process::id())));
         assert!(check(&format!("http://127.0.0.1:{port}/v1")).is_ok());
         let procs = win::processes();
         assert!(
-            procs.get(&std::process::id()).is_some_and(|p| p.sid.is_some()),
+            procs
+                .get(&std::process::id())
+                .is_some_and(|p| p.sid.is_some()),
             "our own account is named"
         );
     }
@@ -346,7 +369,11 @@ mod tests {
                 }
             }
         }
-        let unnamed: Vec<u32> = procs.values().filter(|p| p.sid.is_none()).map(|p| p.session).collect();
+        let unnamed: Vec<u32> = procs
+            .values()
+            .filter(|p| p.sid.is_none())
+            .map(|p| p.session)
+            .collect();
         println!(
             "processes: {}, unnamed: {}, unnamed outside session 0: {}",
             procs.len(),

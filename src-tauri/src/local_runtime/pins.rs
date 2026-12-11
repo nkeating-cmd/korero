@@ -121,7 +121,9 @@ pub async fn check(native_base: &str, model: &str) -> Result<(), String> {
             Ok(())
         }
         Err(e) => {
-            log::warn!("local AI runtime: {name} no longer has the digest Kōrero recorded; not used");
+            log::warn!(
+                "local AI runtime: {name} no longer has the digest Kōrero recorded; not used"
+            );
             Err(e.to_string())
         }
     }
