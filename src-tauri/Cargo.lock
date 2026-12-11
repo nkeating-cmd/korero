@@ -3229,8 +3229,10 @@ name = "korero"
 version = "1.56.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "chrono",
  "clap",
+ "clipboard-win",
  "cpal",
  "enigo",
  "env_filter",

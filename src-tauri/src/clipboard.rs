@@ -29,6 +29,11 @@ fn paste_via_clipboard(
     // `None` means "we could not read it, therefore we must not write it
     // back". A missed restore is a nuisance; an overwrite is unrecoverable.
     let clipboard_content: Option<String> = clipboard.read_text().ok();
+    // Kōrero 1.57: whether the app that put it there (a password manager)
+    // asked Windows to keep it from clipboard tools, so the restore can ask
+    // the same.
+    #[cfg(windows)]
+    let source_private = win_clip::source_excluded_from_monitoring();
 
     // Write text to clipboard first
     // On Wayland, prefer wl-copy for better compatibility (especially with umlauts)
@@ -42,9 +47,13 @@ fn paste_via_clipboard(
             .map_err(|e| format!("Failed to write to clipboard: {}", e))
     };
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     let write_result = clipboard
         .write_text(text)
+        .map_err(|e| format!("Failed to write to clipboard: {}", e));
+
+    #[cfg(windows)]
+    let write_result = win_clip::write_transient(text, false)
         .map_err(|e| format!("Failed to write to clipboard: {}", e));
 
     write_result?;
@@ -88,12 +97,46 @@ fn paste_via_clipboard(
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     if let Some(previous) = clipboard_content.as_deref() {
         let _ = clipboard.write_text(previous);
     }
 
+    #[cfg(windows)]
+    if let Some(previous) = clipboard_content.as_deref() {
+        let _ = win_clip::write_transient(previous, source_private);
+    }
+
     paste_result
+}
+
+/// Kōrero 1.57 (security scan, 11 Dec 2026): a paste borrows the clipboard
+/// for a moment. Both the transcript and the restored earlier content are
+/// written with Windows' marks that keep them out of Clipboard History and
+/// the cloud clipboard: the transcript is only passing through, and the
+/// earlier content (often a password) was put back by Kōrero, not copied by
+/// the person. Content whose app had asked Windows to hide it from clipboard
+/// tools altogether is restored with that mark too. Copies the person asks
+/// for (the tray's copy, "copy to clipboard" after a paste) stay ordinary.
+#[cfg(windows)]
+mod win_clip {
+    use arboard::SetExtWindows;
+
+    pub fn source_excluded_from_monitoring() -> bool {
+        clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing")
+            .is_some_and(|f| clipboard_win::is_format_avail(f.get()))
+    }
+
+    pub fn write_transient(text: &str, private: bool) -> Result<(), String> {
+        let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        let set = cb.set();
+        let set = if private {
+            set.exclude_from_monitoring()
+        } else {
+            set.exclude_from_history().exclude_from_cloud()
+        };
+        set.text(text.to_owned()).map_err(|e| e.to_string())
+    }
 }
 
 /// Attempts to send a key combination using Linux-native tools.
@@ -693,6 +736,26 @@ pub fn paste(text: String, app_handle: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run by hand (it borrows the real clipboard for a moment and puts the
+    /// text back): the transient write carries the history and cloud marks.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn transient_write_carries_the_history_marks() {
+        let before = arboard::Clipboard::new().unwrap().get_text().ok();
+        win_clip::write_transient("korero clipboard test", false).unwrap();
+        let history = clipboard_win::register_format("CanIncludeInClipboardHistory").unwrap();
+        let cloud = clipboard_win::register_format("CanUploadToCloudClipboard").unwrap();
+        assert!(clipboard_win::is_format_avail(history.get()));
+        assert!(clipboard_win::is_format_avail(cloud.get()));
+        assert!(!win_clip::source_excluded_from_monitoring());
+        win_clip::write_transient("korero private test", true).unwrap();
+        assert!(win_clip::source_excluded_from_monitoring());
+        if let Some(t) = before {
+            win_clip::write_transient(&t, false).unwrap();
+        }
+    }
 
     #[test]
     fn auto_submit_requires_setting_enabled() {

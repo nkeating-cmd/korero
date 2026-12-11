@@ -201,6 +201,11 @@ windows = { version = "0.61.3", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.55"
+# Kōrero 1.57: write a paste's transient clipboard content with the marks that
+# keep it out of Clipboard History. Both are already in the lock (via
+# tauri-plugin-clipboard-manager), so no new code is pulled in.
+arboard = "3.6"
+clipboard-win = "5.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
