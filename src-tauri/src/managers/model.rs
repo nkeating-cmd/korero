@@ -80,7 +80,25 @@ struct DownloadCleanup<'a> {
     available_models: &'a Mutex<HashMap<String, ModelInfo>>,
     cancel_flags: &'a Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     model_id: String,
+    /// This task's own cancel flag. Kōrero 1.57 (security review, F20): the
+    /// guard used to remove whatever flag was stored under the model id, so a
+    /// cancelled task finishing late deleted a newer task's flag, and that
+    /// newer task could then no longer be cancelled.
+    flag: Arc<AtomicBool>,
     disarmed: bool,
+}
+
+impl<'a> DownloadCleanup<'a> {
+    /// Remove the cancel flag only if it is still this task's.
+    fn release_flag(&self) {
+        let mut flags = self.cancel_flags.lock().unwrap();
+        if flags
+            .get(&self.model_id)
+            .is_some_and(|f| Arc::ptr_eq(f, &self.flag))
+        {
+            flags.remove(&self.model_id);
+        }
+    }
 }
 
 impl<'a> Drop for DownloadCleanup<'a> {
@@ -94,8 +112,28 @@ impl<'a> Drop for DownloadCleanup<'a> {
                 model.is_downloading = false;
             }
         }
-        self.cancel_flags.lock().unwrap().remove(&self.model_id);
+        self.release_flag();
     }
+}
+
+/// Kōrero 1.57 (security review, F20): how often the download loop wakes to
+/// look at its cancel flag when no data is arriving. A cancel used to be seen
+/// only when the next chunk came, so a stalled task could outlive it forever.
+const DOWNLOAD_POLL: Duration = Duration::from_millis(250);
+/// A download that receives nothing for this long gives up. The partial file
+/// is kept, so the next attempt resumes.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(120);
+/// How long a new download of a model waits for a cancelled one to wind down.
+const DOWNLOAD_HANDOVER: Duration = Duration::from_secs(5);
+
+/// Kōrero 1.57 (security review, F26): the most bytes a download may write.
+/// The host's declared length when it gives one; otherwise twice the catalogue
+/// size plus 256 MiB, so a host that streams without end cannot fill the disk.
+fn download_ceiling(size_mb: u64) -> u64 {
+    size_mb
+        .saturating_mul(1024 * 1024)
+        .saturating_mul(2)
+        .saturating_add(256 << 20)
 }
 
 pub struct ModelManager {
@@ -1016,11 +1054,26 @@ impl ModelManager {
     /// On mismatch or read error the partial file is deleted and an error is returned,
     /// so the next download attempt always starts from a clean state.
     /// When `expected_sha256` is `None` (custom user models) verification is skipped.
+    #[cfg(test)]
     fn verify_sha256(path: &Path, expected_sha256: Option<&str>, model_id: &str) -> Result<()> {
+        if expected_sha256.is_none() {
+            return Ok(());
+        }
+        Self::check_sha256(path, Self::compute_sha256(path), expected_sha256, model_id)
+    }
+
+    /// Compares a digest already computed for `path` with the catalogue's. On a
+    /// mismatch or a read error the partial file is deleted, as in `verify_sha256`.
+    fn check_sha256(
+        path: &Path,
+        actual: Result<String>,
+        expected_sha256: Option<&str>,
+        model_id: &str,
+    ) -> Result<()> {
         let Some(expected) = expected_sha256 else {
             return Ok(());
         };
-        match Self::compute_sha256(path) {
+        match actual {
             Ok(actual) if actual == expected => {
                 info!("SHA256 verified for model {}", model_id);
                 Ok(())
@@ -1047,11 +1100,17 @@ impl ModelManager {
         }
     }
 
-    /// Computes the SHA256 hex digest of a file, reading in 64KB chunks to handle large models.
+    /// Computes the SHA256 hex digest of a file, reading in 1 MB chunks to handle large models.
+    #[cfg(test)]
     fn compute_sha256(path: &Path) -> Result<String> {
-        let mut file = File::open(path)?;
         let mut hasher = Sha256::new();
-        let mut buffer = [0u8; 65536];
+        Self::hash_file_into(path, &mut hasher)?;
+        Ok(format!("{:x}", hasher.finalize()))
+    }
+
+    fn hash_file_into(path: &Path, hasher: &mut Sha256) -> Result<()> {
+        let mut file = File::open(path)?;
+        let mut buffer = vec![0u8; 1 << 20];
         loop {
             let n = file.read(&mut buffer)?;
             if n == 0 {
@@ -1059,7 +1118,40 @@ impl ModelManager {
             }
             hasher.update(&buffer[..n]);
         }
-        Ok(format!("{:x}", hasher.finalize()))
+        Ok(())
+    }
+
+    /// Kōrero 1.57 (security review, F20): one download task per model. A second
+    /// request while one is live returns `None` (the live task reports progress
+    /// and completion through the usual events). A request while a cancelled task
+    /// is still winding down waits briefly for it, so its stale file handle can
+    /// never write into the partial a new task has verified and installed.
+    async fn claim_download_slot(&self, model_id: &str) -> Result<Option<Arc<AtomicBool>>> {
+        let started = Instant::now();
+        loop {
+            {
+                let mut flags = self.cancel_flags.lock().unwrap();
+                match flags.get(model_id) {
+                    None => {
+                        let flag = Arc::new(AtomicBool::new(false));
+                        flags.insert(model_id.to_string(), flag.clone());
+                        return Ok(Some(flag));
+                    }
+                    Some(f) if !f.load(Ordering::Relaxed) => {
+                        info!("Download of {} is already running", model_id);
+                        return Ok(None);
+                    }
+                    Some(_) => {}
+                }
+            }
+            if started.elapsed() >= DOWNLOAD_HANDOVER {
+                return Err(anyhow::anyhow!(
+                    "The previous download of {} is still stopping. Please try again in a moment.",
+                    model_id
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     pub async fn download_model(&self, model_id: &str) -> Result<()> {
@@ -1078,6 +1170,21 @@ impl ModelManager {
         let partial_path = self
             .models_dir
             .join(format!("{}.partial", &model_info.filename));
+
+        // Kōrero 1.57 (security review, F20): claim the model before touching
+        // its files, so no two tasks ever write the same partial.
+        let Some(cancel_flag) = self.claim_download_slot(model_id).await? else {
+            return Ok(());
+        };
+        // Guard ensures is_downloading and this task's cancel flag are cleaned up
+        // on every error path. Disarmed only on success (which sets is_downloaded).
+        let mut cleanup = DownloadCleanup {
+            available_models: &self.available_models,
+            cancel_flags: &self.cancel_flags,
+            model_id: model_id.to_string(),
+            flag: cancel_flag.clone(),
+            disarmed: false,
+        };
 
         // Don't download if complete version already exists
         if model_path.exists() {
@@ -1107,31 +1214,27 @@ impl ModelManager {
             }
         }
 
-        // Create cancellation flag for this download
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        {
-            let mut flags = self.cancel_flags.lock().unwrap();
-            flags.insert(model_id.to_string(), cancel_flag.clone());
-        }
-
-        // Guard ensures is_downloading and cancel_flags are cleaned up on every
-        // error path. Disarmed only on success (which sets is_downloaded = true).
-        let mut cleanup = DownloadCleanup {
-            available_models: &self.available_models,
-            cancel_flags: &self.cancel_flags,
-            model_id: model_id.to_string(),
-            disarmed: false,
+        // Create HTTP client with range request for resuming.
+        // Kōrero 1.57 (security review, F20): bounded connect, and a bounded wait
+        // for the response headers below; the body has its own stall guard.
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .build()?;
+        let send = |req: reqwest::RequestBuilder| async move {
+            match tokio::time::timeout(DOWNLOAD_STALL, req.send()).await {
+                Ok(r) => r.map_err(anyhow::Error::from),
+                Err(_) => Err(anyhow::anyhow!(
+                    "The model server accepted the connection but did not answer."
+                )),
+            }
         };
-
-        // Create HTTP client with range request for resuming
-        let client = reqwest::Client::new();
         let mut request = client.get(&url);
 
         if resume_from > 0 {
             request = request.header("Range", format!("bytes={}-", resume_from));
         }
 
-        let mut response = request.send().await?;
+        let mut response = send(request).await?;
 
         // If we tried to resume but server returned 200 (not 206 Partial Content),
         // the server doesn't support range requests. Delete partial file and restart
@@ -1148,7 +1251,7 @@ impl ModelManager {
             resume_from = 0;
 
             // Restart download without range header
-            response = client.get(&url).send().await?;
+            response = send(client.get(&url)).await?;
         }
 
         // Korero (v1.2.0): handle HTTP 416 Range Not Satisfiable.
@@ -1166,7 +1269,7 @@ impl ModelManager {
             drop(response);
             let _ = fs::remove_file(&partial_path);
             resume_from = 0;
-            response = client.get(&url).send().await?;
+            response = send(client.get(&url)).await?;
         }
 
         // Check for success or partial content status
@@ -1185,6 +1288,35 @@ impl ModelManager {
         } else {
             response.content_length().unwrap_or(0)
         };
+
+        // Kōrero 1.57 (security review, F26): never write more than the host
+        // declared, and refuse a declared length far beyond the catalogue size.
+        let ceiling = download_ceiling(model_info.size_mb);
+        if total_size > ceiling {
+            return Err(anyhow::anyhow!(
+                "The model server offered {} bytes for {}, far more than expected. Download refused.",
+                total_size,
+                model_id
+            ));
+        }
+        let limit = if total_size > 0 { total_size } else { ceiling };
+
+        // Kōrero 1.57 (efficiency review): hash while downloading instead of
+        // reading the whole file again afterwards (up to 1.9 GB). A resumed
+        // download first hashes the bytes it already has. Only this task can
+        // write the partial (see claim_download_slot), so the digest covers
+        // exactly the bytes that get installed.
+        let mut hasher = Sha256::new();
+        if resume_from > 0 {
+            let seed_path = partial_path.clone();
+            hasher = tokio::task::spawn_blocking(move || -> Result<Sha256> {
+                let mut h = Sha256::new();
+                Self::hash_file_into(&seed_path, &mut h)?;
+                Ok(h)
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("SHA256 task panicked: {}", e))??;
+        }
 
         let mut downloaded = resume_from;
         let mut stream = response.bytes_stream();
@@ -1217,10 +1349,12 @@ impl ModelManager {
         // Throttle progress events to max 10/sec (100ms intervals)
         let mut last_emit = Instant::now();
         let throttle_duration = Duration::from_millis(100);
+        let mut last_data = Instant::now();
 
-        // Download with progress
-        while let Some(chunk) = stream.next().await {
-            // Check if download was cancelled
+        // Download with progress. Kōrero 1.57 (security review, F20): wake every
+        // DOWNLOAD_POLL even when no data arrives, so a cancel ends the task
+        // promptly and a stalled host cannot park it.
+        loop {
             if cancel_flag.load(Ordering::Relaxed) {
                 drop(file);
                 info!("Download cancelled for: {}", model_id);
@@ -1228,9 +1362,31 @@ impl ModelManager {
                 // Guard handles is_downloading + cancel_flags cleanup on drop.
                 return Ok(());
             }
+            let chunk = match tokio::time::timeout(DOWNLOAD_POLL, stream.next()).await {
+                Err(_) => {
+                    if last_data.elapsed() >= DOWNLOAD_STALL {
+                        return Err(anyhow::anyhow!(
+                            "The download stalled: nothing arrived for {} s. Try again to resume.",
+                            DOWNLOAD_STALL.as_secs()
+                        ));
+                    }
+                    continue;
+                }
+                Ok(None) => break,
+                Ok(Some(chunk)) => chunk?,
+            };
+            last_data = Instant::now();
 
-            let chunk = chunk?;
+            if downloaded.saturating_add(chunk.len() as u64) > limit {
+                drop(file);
+                let _ = fs::remove_file(&partial_path);
+                return Err(anyhow::anyhow!(
+                    "The model server sent more data than expected for {}. Download stopped.",
+                    model_id
+                ));
+            }
 
+            hasher.update(&chunk);
             file.write_all(&chunk)?;
             downloaded += chunk.len() as u64;
 
@@ -1251,6 +1407,13 @@ impl ModelManager {
                 let _ = self.app_handle.emit("model-download-progress", &progress);
                 last_emit = Instant::now();
             }
+        }
+
+        // A cancel that landed with the last chunk still counts.
+        if cancel_flag.load(Ordering::Relaxed) {
+            drop(file);
+            info!("Download cancelled for: {}", model_id);
+            return Ok(());
         }
 
         // Emit final progress to ensure 100% is shown
@@ -1285,20 +1448,16 @@ impl ModelManager {
             }
         }
 
-        // Verify SHA256 checksum. Runs in a blocking thread so the async executor is not
-        // stalled while hashing large model files (up to 1.6 GB). On failure the partial
-        // is deleted inside verify_sha256 so the next attempt always starts fresh.
+        // Verify the SHA-256 computed while downloading. On failure the partial
+        // is deleted inside check_sha256 so the next attempt always starts fresh.
         let _ = self.app_handle.emit("model-verification-started", model_id);
         info!("Verifying SHA256 for model {}...", model_id);
-        let verify_path = partial_path.clone();
-        let verify_expected = model_info.sha256.clone();
-        let verify_model_id = model_id.to_string();
-        let verify_result = tokio::task::spawn_blocking(move || {
-            Self::verify_sha256(&verify_path, verify_expected.as_deref(), &verify_model_id)
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("SHA256 task panicked: {}", e))?;
-        verify_result?;
+        Self::check_sha256(
+            &partial_path,
+            Ok(format!("{:x}", hasher.finalize())),
+            model_info.sha256.as_deref(),
+            model_id,
+        )?;
         let _ = self
             .app_handle
             .emit("model-verification-completed", model_id);
@@ -1407,7 +1566,7 @@ impl ModelManager {
                 model.partial_size = 0;
             }
         }
-        self.cancel_flags.lock().unwrap().remove(model_id);
+        cleanup.release_flag();
 
         // Emit completion event
         let _ = self.app_handle.emit("model-download-complete", model_id);

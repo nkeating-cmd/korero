@@ -830,6 +830,54 @@ fn ensure_nz_locale_default(settings: &mut AppSettings) -> bool {
     true
 }
 
+/// Kōrero 1.57 (security and efficiency review): 1.56 moved the Ollama default
+/// from "localhost" to 127.0.0.1 for new installs only. Existing installs still
+/// named "localhost", which can resolve to ::1 first, where another local
+/// account could listen while Ollama sits on 127.0.0.1, and every new
+/// connection paid for the failed IPv6 attempt first. Only the untouched old
+/// default is moved; an address the person typed is left alone.
+fn ensure_ollama_loopback_ip(settings: &mut AppSettings) -> bool {
+    const OLD: &str = "http://localhost:11434/v1";
+    const NEW: &str = "http://127.0.0.1:11434/v1";
+    let mut changed = false;
+    for p in settings.post_process_providers.iter_mut() {
+        if p.id == "ollama" && p.base_url.trim_end_matches('/') == OLD {
+            p.base_url = NEW.to_string();
+            changed = true;
+        }
+    }
+    if changed {
+        log::info!("settings: Ollama address moved from localhost to 127.0.0.1 (one-time)");
+    }
+    changed | ensure_custom_loopback_ip(settings)
+}
+
+/// Kōrero 1.57 (security scan, 11 Dec 2026): the Custom provider's untouched
+/// default "http://localhost:8080/v1" gets the same move to 127.0.0.1, but
+/// only while Custom is not the provider in use. A server someone already
+/// reaches through that default may listen on ::1 only, and this must not
+/// break it.
+fn ensure_custom_loopback_ip(settings: &mut AppSettings) -> bool {
+    const OLD: &str = "http://localhost:8080/v1";
+    const NEW: &str = "http://127.0.0.1:8080/v1";
+    if settings.post_process_provider_id == "custom" {
+        return false;
+    }
+    let mut changed = false;
+    for p in settings.post_process_providers.iter_mut() {
+        if p.id == "custom" && p.base_url.trim_end_matches('/') == OLD {
+            p.base_url = NEW.to_string();
+            changed = true;
+        }
+    }
+    if changed {
+        log::info!(
+            "settings: unused Custom provider default moved from localhost to 127.0.0.1 (one-time)"
+        );
+    }
+    changed
+}
+
 fn default_overlay_position() -> OverlayPosition {
     #[cfg(target_os = "linux")]
     return OverlayPosition::None;
@@ -1071,10 +1119,11 @@ fn default_post_process_providers() -> Vec<PostProcessProvider> {
 
     // Custom provider always comes last. URL defaulted to :8080 to distinguish
     // from Ollama's :11434 default -- avoids two identical-looking entries.
+    // Kōrero 1.57: 127.0.0.1, not "localhost" (see ensure_custom_loopback_ip).
     providers.push(PostProcessProvider {
         id: "custom".to_string(),
         label: "Custom".to_string(),
-        base_url: "http://localhost:8080/v1".to_string(),
+        base_url: "http://127.0.0.1:8080/v1".to_string(),
         allow_base_url_edit: true,
         models_endpoint: Some("/models".to_string()),
         supports_structured_output: false,
@@ -1745,7 +1794,10 @@ pub fn load_or_create_app_settings(app: &AppHandle) -> AppSettings {
     };
 
     // Korero (1.41.0, F13): `|` not `||` — both one-shot migrations must run.
-    if ensure_post_process_defaults(&mut settings) | ensure_nz_locale_default(&mut settings) {
+    if ensure_post_process_defaults(&mut settings)
+        | ensure_nz_locale_default(&mut settings)
+        | ensure_ollama_loopback_ip(&mut settings)
+    {
         store.set("settings", serde_json::to_value(&settings).unwrap());
     }
 
@@ -1926,7 +1978,10 @@ pub fn get_settings(app: &AppHandle) -> AppSettings {
     };
 
     // Korero (1.41.0, F13): `|` not `||` — both one-shot migrations must run.
-    if ensure_post_process_defaults(&mut settings) | ensure_nz_locale_default(&mut settings) {
+    if ensure_post_process_defaults(&mut settings)
+        | ensure_nz_locale_default(&mut settings)
+        | ensure_ollama_loopback_ip(&mut settings)
+    {
         store.set("settings", serde_json::to_value(&settings).unwrap());
     }
 
@@ -2254,5 +2309,72 @@ mod korero_trust_1_55_tests {
         .unwrap();
         assert_eq!(keys_in_store_file(&json), map(&[("deepseek", "sk-1"), ("openai", "")]));
         assert!(keys_in_store_file(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn ollama_default_moves_to_the_ip_and_a_typed_address_stays() {
+        let mut s = get_default_settings();
+        let set = |s: &mut AppSettings, id: &str, url: &str| {
+            s.post_process_providers
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .base_url = url.to_string();
+        };
+        let get = |s: &AppSettings, id: &str| {
+            s.post_process_providers
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap()
+                .base_url
+                .clone()
+        };
+        set(&mut s, "ollama", "http://localhost:11434/v1/");
+        set(&mut s, "custom", "http://localhost:11434/v1");
+        assert!(ensure_ollama_loopback_ip(&mut s));
+        assert_eq!(get(&s, "ollama"), "http://127.0.0.1:11434/v1");
+        assert_eq!(
+            get(&s, "custom"),
+            "http://localhost:11434/v1",
+            "custom is the person's own"
+        );
+        assert!(!ensure_ollama_loopback_ip(&mut s), "second run is a no-op");
+
+        set(&mut s, "ollama", "http://localhost:11500/v1");
+        assert!(
+            !ensure_ollama_loopback_ip(&mut s),
+            "a typed port is left alone"
+        );
+    }
+
+    #[test]
+    fn unused_custom_default_moves_to_the_ip_and_one_in_use_stays() {
+        let custom = |s: &AppSettings| {
+            s.post_process_providers
+                .iter()
+                .find(|p| p.id == "custom")
+                .unwrap()
+                .base_url
+                .clone()
+        };
+        let mut s = get_default_settings();
+        assert_eq!(custom(&s), "http://127.0.0.1:8080/v1", "new installs");
+
+        let set_old = |s: &mut AppSettings| {
+            s.post_process_providers
+                .iter_mut()
+                .find(|p| p.id == "custom")
+                .unwrap()
+                .base_url = "http://localhost:8080/v1/".to_string();
+        };
+        set_old(&mut s);
+        s.post_process_provider_id = "custom".to_string();
+        assert!(!ensure_custom_loopback_ip(&mut s), "in use: left alone");
+        assert_eq!(custom(&s), "http://localhost:8080/v1/");
+
+        s.post_process_provider_id = "ollama".to_string();
+        assert!(ensure_custom_loopback_ip(&mut s));
+        assert_eq!(custom(&s), "http://127.0.0.1:8080/v1");
+        assert!(!ensure_custom_loopback_ip(&mut s), "second run is a no-op");
     }
 }

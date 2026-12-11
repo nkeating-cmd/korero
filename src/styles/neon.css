@@ -75,8 +75,10 @@
   box-shadow: 0 0 16px 0 rgba(90, 176, 255, 0.3);
 }
 
-/* The primary action on Today (Record a call / in the room): always lit, and
-   its arc travels round. It is the one moving thing on that screen. */
+/* The primary action on Today (Record a call / in the room): always lit. Its
+   arc travels round twice when the screen opens, then rests; it travels again
+   while hovered or focused. An endless loop here re-rendered the glass above
+   it every frame (idle GPU/CPU cost, Aurora Glass 1.3 efficiency rules). */
 .kx-action-primary {
   border-color: transparent;
   box-shadow:
@@ -85,7 +87,11 @@
 }
 .kx-action-primary::after {
   opacity: 1;
-  animation: kx-rim-spin 4.2s linear infinite;
+  animation: kx-rim-spin 4.2s linear 2 forwards;
+}
+.kx-action-primary:not(:disabled):hover::after,
+.kx-action-primary:focus-visible::after {
+  animation-iteration-count: infinite;
 }
 .kx-action-primary:not(:disabled):hover {
   box-shadow:

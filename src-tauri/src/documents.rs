@@ -32,6 +32,8 @@ const MAX_BUILD_BYTES: usize = MAX_MARKDOWN_CHARS * 4;
 /// Word tables wider or longer than this are cut (a crafted file can declare thousands).
 const MAX_TABLE_COLS: usize = 64;
 const MAX_TABLE_ROWS: usize = 20_000;
+/// Paragraphs inside text boxes inside paragraphs: deeper than this is cut.
+const MAX_PARA_NESTING: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ImportedDocument {
@@ -272,6 +274,14 @@ pub(crate) fn word_xml_to_markdown(xml: &str) -> Result<(String, Vec<String>), S
                 match name.as_ref() {
                     "p" if !empty => {
                         if let Some(o) = para.take() {
+                            // Kōrero 1.57 (security review, F31): real text boxes
+                            // nest a few paragraphs deep. A crafted file of millions
+                            // of unclosed <w:p> would otherwise grow this stack to a
+                            // gigabyte without ever charging the build budget.
+                            if outer.len() >= MAX_PARA_NESTING {
+                                cut_doc = true;
+                                break;
+                            }
                             outer.push(o);
                         }
                         para = Some(Para::default());
@@ -531,6 +541,25 @@ mod tests {
         assert!(md.lines().next().unwrap().matches('|').count() == MAX_TABLE_COLS + 1);
         assert!(notes.iter().any(|n| n.starts_with("A table was larger than")), "{notes:?}");
         assert!(started.elapsed().as_secs() < 10);
+    }
+
+    #[test]
+    fn nested_paragraphs_cannot_blow_up_memory() {
+        // Security review F31 (1.57): two million unclosed <w:p> (6 MB here, about
+        // 6 KB zipped) used to push one waiting paragraph each onto a stack that no
+        // budget charged. Now the walk stops at MAX_PARA_NESTING, with a note.
+        let mut xml =
+            String::from("<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>Kept</w:t></w:r>");
+        xml.push_str(&"<w:p>".repeat(2_000_000));
+        xml.push_str("</w:body></w:document>");
+        let started = std::time::Instant::now();
+        let (md, notes) = word_xml_to_markdown(&xml).unwrap();
+        assert!(md.len() < 1_000, "{} bytes", md.len());
+        assert!(
+            notes.iter().any(|n| n.contains("only its first part")),
+            "{notes:?}"
+        );
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]

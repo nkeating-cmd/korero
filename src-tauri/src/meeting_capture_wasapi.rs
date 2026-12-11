@@ -336,7 +336,7 @@ fn capture_worker(
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = match hound::WavWriter::create(&path, spec) {
+    let mut writer = match super::meeting_capture::create_wav(&path, spec) {
         Ok(w) => w,
         Err(e) => fail_init!(format!("Failed to create {}: {e}", path.display())),
     };

@@ -549,6 +549,11 @@ async fn send_sized(
     // free port, and the provider's address then names the old one.
     let mut base_url = crate::local_runtime::ensure_ours_running(&provider.base_url).await?;
     let base = native_base(&base_url);
+    // Kōrero 1.57 (security scan): on Kōrero's own runtime, the model must
+    // still be the one Kōrero downloaded (local_runtime/pins.rs).
+    if crate::local_runtime::is_ours(&base_url) {
+        crate::local_runtime::check_model_pin(&base, model).await?;
+    }
     let mut url = format!("{base}/api/chat");
     let mut prompt = estimate_tokens(user) + system.map(estimate_tokens).unwrap_or(0);
     // A warm-up still loading counts as loaded at its context (1.49.1).
@@ -591,6 +596,8 @@ async fn send_sized(
                 log::info!("ollama_chat: Ollama unreachable, starting it and retrying once");
                 let ours = crate::local_runtime::is_ours(&base_url);
                 if crate::commands::ollama::ensure_running(&base_url).await {
+                    // The port changed hands: check its owner again (1.57).
+                    crate::loopback_guard::check(&base_url)?;
                     // The same rule as above: Kōrero's runtime may now be
                     // on another port.
                     if let Some(moved) = ours.then(crate::local_runtime::current_address).flatten()

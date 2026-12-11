@@ -21,7 +21,7 @@ export function itRequestText(version: string, mb: number): string {
     `(%LOCALAPPDATA%\\com.kyt.korero\\local-ai, or the portable folder in portable mode), and runs ollama.exe from there, ` +
     `so a software restriction policy must allow that folder. No administrator rights are needed. Every file is checked ` +
     `against a SHA-256 hash pinned in Kōrero, and ollama.exe is signed by Ollama Inc. It listens only on 127.0.0.1 ` +
-    `(this computer), on port 11435 (or the next free port up to 11444). The only network use is that download and AI ` +
+    `(this computer), on port 11435 (or the next free port up to 11444, else any free port). The only network use is that download and AI ` +
     `model downloads from registry.ollama.ai and the storage servers it redirects to.`
   );
 }

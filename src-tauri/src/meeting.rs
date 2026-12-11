@@ -3199,8 +3199,14 @@ pub async fn meeting_test_capture(
 
 async fn run_test_capture(app: &AppHandle, secs: u32, room: bool) -> Result<MeetingTestResult, String> {
     let dir = meetings_dir(app)?;
-    let mic_path = dir.join("test-you.wav");
-    let sys_path = dir.join("test-others.wav");
+    // Kōrero 1.57: a fresh name each test, since capture files are created
+    // new (meeting_capture::create_wav) and a crash can leave the last one.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mic_path = dir.join(format!("test-you-{nonce}.wav"));
+    let sys_path = dir.join(format!("test-others-{nonce}.wav"));
 
     // Microphone — same device resolution as a real meeting.
     let (mic_device, mic_cap) = {

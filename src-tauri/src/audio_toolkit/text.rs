@@ -513,27 +513,26 @@ fn preserve_case_pattern(original: &str, replacement: &str) -> String {
 }
 
 /// Extracts punctuation prefix and suffix from a word
+///
+/// Kōrero (1.56.90): works in byte offsets. It used to count characters and
+/// then slice by that count, which panicked on multi-byte punctuation such
+/// as "¿", "„" or "…" beside a custom word and stopped live meeting
+/// transcription. A word with no letters or digits returns itself as both
+/// prefix and suffix, as before.
 fn extract_punctuation(word: &str) -> (&str, &str) {
-    let prefix_end = word.chars().take_while(|c| !c.is_alphanumeric()).count();
+    let prefix_end = word
+        .char_indices()
+        .find(|(_, c)| c.is_alphanumeric())
+        .map(|(i, _)| i)
+        .unwrap_or(word.len());
     let suffix_start = word
         .char_indices()
         .rev()
-        .take_while(|(_, c)| !c.is_alphanumeric())
-        .count();
+        .find(|(_, c)| c.is_alphanumeric())
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
 
-    let prefix = if prefix_end > 0 {
-        &word[..prefix_end]
-    } else {
-        ""
-    };
-
-    let suffix = if suffix_start > 0 {
-        &word[word.len() - suffix_start..]
-    } else {
-        ""
-    };
-
-    (prefix, suffix)
+    (&word[..prefix_end], &word[suffix_start..])
 }
 
 /// Returns filler words appropriate for the given language code.
@@ -705,6 +704,26 @@ mod tests {
         assert_eq!(extract_punctuation("hello"), ("", ""));
         assert_eq!(extract_punctuation("!hello?"), ("!", "?"));
         assert_eq!(extract_punctuation("...hello..."), ("...", "..."));
+        assert_eq!(extract_punctuation("..."), ("...", "..."));
+    }
+
+    #[test]
+    fn multi_byte_punctuation_beside_a_custom_word_does_not_panic() {
+        assert_eq!(extract_punctuation("¿hola?"), ("¿", "?"));
+        assert_eq!(extract_punctuation("„Kōrero“"), ("„", "“"));
+        assert_eq!(extract_punctuation("whānau…"), ("", "…"));
+        assert_eq!(extract_punctuation("「テスト」"), ("「", "」"));
+        let words = vec!["ChargeBee".to_string(), "whānau".to_string()];
+        for text in [
+            "¿Chargebee?",
+            "„Chargebee“ said",
+            "the whanau…",
+            "…Chargebee…",
+        ] {
+            let out = apply_custom_words(text, &words, 0.5);
+            assert!(!out.is_empty(), "{text}");
+        }
+        assert!(apply_custom_words("¿Chargebee?", &words, 0.5).starts_with('¿'));
     }
 
     #[test]
