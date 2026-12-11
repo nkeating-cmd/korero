@@ -16,7 +16,10 @@
 //!   Kōrero, so a crash cannot leave it running.
 
 pub mod manifest;
+mod pins;
 mod zip;
+
+pub use pins::{check as check_model_pin, record as record_model_pin};
 
 use futures_util::StreamExt;
 use manifest::{manifest, Entry, RuntimeGroup};
@@ -825,6 +828,17 @@ fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
+/// A loopback port Windows says is free right now. Taking it in the moment
+/// before Ollama binds it gains nothing: the start then fails the owner
+/// check (`listener_is_child`).
+fn any_free_port() -> Option<u16> {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .ok()?
+        .local_addr()
+        .ok()
+        .map(|a| a.port())
+}
+
 fn child_alive() -> bool {
     let mut g = CHILD.lock().unwrap_or_else(|p| p.into_inner());
     match g.as_mut() {
@@ -878,56 +892,10 @@ fn listener_is_child(port: u16) -> bool {
 }
 
 /// The process listening on 127.0.0.1:`port` (or every address), from
-/// Windows' IPv4 TCP table.
+/// Windows' IPv4 TCP table (shared with the loopback guard).
 #[cfg(windows)]
 fn listener_pid(port: u16) -> Option<u32> {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
-        TCP_TABLE_OWNER_PID_LISTENER,
-    };
-    const AF_INET: u32 = 2;
-    const NO_ERROR: u32 = 0;
-    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
-    let loopback = u32::from_ne_bytes([127, 0, 0, 1]);
-
-    let mut size: u32 = 16 << 10;
-    for _ in 0..4 {
-        // u32 elements keep the table aligned for the structs read below.
-        let mut buf = vec![0u32; (size as usize).div_ceil(4)];
-        // SAFETY: `buf` holds `size` bytes and outlives the call.
-        let rc = unsafe {
-            GetExtendedTcpTable(
-                buf.as_mut_ptr().cast(),
-                &mut size,
-                0,
-                AF_INET,
-                TCP_TABLE_OWNER_PID_LISTENER,
-                0,
-            )
-        };
-        if rc == ERROR_INSUFFICIENT_BUFFER {
-            continue;
-        }
-        if rc != NO_ERROR {
-            return None;
-        }
-        // SAFETY: on NO_ERROR the buffer holds a MIB_TCPTABLE_OWNER_PID whose
-        // dwNumEntries rows follow its header inside the `size` bytes written.
-        let rows = unsafe {
-            let table = buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
-            let n = (*table).dwNumEntries as usize;
-            let first = std::ptr::addr_of!((*table).table).cast::<MIB_TCPROW_OWNER_PID>();
-            std::slice::from_raw_parts(first, n)
-        };
-        return rows
-            .iter()
-            .find(|r| {
-                u16::from_be(r.dwLocalPort as u16) == port
-                    && (r.dwLocalAddr == loopback || r.dwLocalAddr == 0)
-            })
-            .map(|r| r.dwOwningPid);
-    }
-    None
+    crate::loopback_guard::win::listener_pid_v4(port).flatten()
 }
 
 /// The folder the running runtime was started from.
@@ -1106,9 +1074,16 @@ async fn start_locked() -> Result<u16, String> {
         );
     }
     if !port_free(port) {
-        port = (PREFERRED_PORT..PREFERRED_PORT + PORT_SPAN)
-            .find(|p| port_free(*p))
-            .ok_or("Every port Kōrero's local AI can use (11435 to 11444) is taken by another program.")?;
+        // Kōrero 1.57 (security scan): when every preferred port is taken,
+        // let Windows pick a free one rather than fail, so a program holding
+        // 11435 to 11444 can't keep clean-up from starting. The port is
+        // saved and clean-up follows it, as for a move within the range.
+        port = match (PREFERRED_PORT..PREFERRED_PORT + PORT_SPAN).find(|p| port_free(*p)) {
+            Some(p) => p,
+            None => any_free_port().ok_or(
+                "Kōrero's local AI couldn't find a free port on this computer.",
+            )?,
+        };
     }
     spawn(&root, &dir, port)?;
     let started = Instant::now();

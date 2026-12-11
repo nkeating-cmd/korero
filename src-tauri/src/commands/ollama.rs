@@ -194,7 +194,7 @@ pub async fn pull_ollama_model(
     }
 
     let model = model_name.clone();
-    read_pull_stream(response.bytes_stream(), is_cancelled, |json| {
+    let pulled = read_pull_stream(response.bytes_stream(), is_cancelled, |json| {
         let progress = OllamaPullProgress {
             model: model.clone(),
             status: json
@@ -211,7 +211,13 @@ pub async fn pull_ollama_model(
         };
         let _ = app.emit("ollama-pull-progress", &progress);
     })
-    .await
+    .await;
+    // Kōrero 1.57: a model Kōrero downloaded into its own runtime is the
+    // trusted one; record its digest (local_runtime/pins.rs).
+    if pulled.is_ok() && crate::local_runtime::could_be_ours(&native_base) {
+        crate::local_runtime::record_model_pin(&native_base, &model_name).await;
+    }
+    pulled
 }
 
 /// Kōrero 1.43: stop the running pull (a no-op when nothing is running).

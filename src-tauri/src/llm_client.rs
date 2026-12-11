@@ -213,6 +213,10 @@ pub(crate) fn build_headers(
     provider: &PostProcessProvider,
     api_key: &str,
 ) -> Result<HeaderMap, String> {
+    // Kōrero 1.57 (security scan): every request that carries text or a key
+    // builds its headers here, so this is where a provider on this computer
+    // is checked to be listening under this person's account (or a service).
+    crate::loopback_guard::check(&provider.base_url)?;
     let mut headers = HeaderMap::new();
 
     // Common headers
@@ -505,6 +509,8 @@ pub async fn send_chat_completion_with_schema(
         if e.is_connect() && provider.is_local_provider {
             log::info!("Local LLM provider unreachable — attempting to start Ollama and retry.");
             if crate::commands::ollama::ensure_running(&provider.base_url).await {
+                // The port changed hands: check its owner again (1.57).
+                crate::loopback_guard::check(&provider.base_url)?;
                 response = client.post(&url).json(&request_body).send().await;
             }
         }
@@ -747,6 +753,8 @@ pub async fn stream_chat_completion<F: FnMut(&str)>(
         if e.is_connect() && provider.is_local_provider {
             log::info!("Local LLM provider unreachable — attempting to start Ollama and retry.");
             if crate::commands::ollama::ensure_running(&provider.base_url).await {
+                // The port changed hands: check its owner again (1.57).
+                crate::loopback_guard::check(&provider.base_url)?;
                 response = send_once(&client).await;
             }
         }

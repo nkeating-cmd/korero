@@ -62,7 +62,7 @@ tauri-plugin-updater = { version = "2.12", default-features = false, features = 
 # restarts Kōrero while nobody is using the computer.
 # Kōrero 1.57: GetExtendedTcpTable, so the local AI runtime's port is checked
 # to belong to the process Kōrero started.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_NetworkManagement_IpHelper"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_NetworkManagement_IpHelper", "Win32_System_RemoteDesktop", "Win32_Security", "Win32_Security_Authorization"] }
 # Kōrero 1.56: rusqlite 0.41 and rusqlite_migration 2.7 move the bundled SQLite to
 # libsqlite3-sys 0.39, the first release past RUSTSEC-2026-0459. The two crates move together.
 rusqlite_migration = "2.7"

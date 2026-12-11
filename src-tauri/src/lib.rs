@@ -5,6 +5,7 @@ mod audio_feedback;
 pub mod audio_toolkit;
 pub mod cli;
 mod cleanup_failure; // Kōrero 1.49: why a clean-up did not land
+mod loopback_guard; // Kōrero 1.57: who listens on a loopback port before text goes there
 mod clipboard;
 mod cohere2; // Kōrero 1.57: Cohere Transcribe 2 engine (own ONNX export)
 mod commands;
