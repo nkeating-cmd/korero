@@ -39,6 +39,62 @@ const LLM_STREAM_TOTAL_CEILING: Duration = Duration::from_secs(3600);
 const MAX_SSE_FRAME: usize = 1 << 20;
 const MAX_SSE_OUTPUT: usize = 4 << 20;
 
+/// Kōrero 1.57 (security scan, 11 Dec 2026): an error reply is read up to
+/// 64 KiB, and only its own message, type and code go into the error string,
+/// which reaches the log. A provider can echo the dictated text in its error
+/// body (OpenRouter's moderation error carries the flagged input), and the
+/// log is what people attach to bug reports.
+const ERROR_BODY_CAP: usize = 64 << 10;
+const ERROR_MESSAGE_CHARS: usize = 300;
+/// A model list can be long (OpenRouter's runs to a few MB with
+/// descriptions), but not unbounded.
+const MODEL_LIST_CAP: usize = 16 << 20;
+
+/// What a failed reply may say about itself in an error message.
+async fn error_detail(response: reqwest::Response) -> String {
+    match crate::ollama_chat::read_bounded(response, ERROR_BODY_CAP).await {
+        Ok(body) => summarise_error_body(&body),
+        Err(_) => "the error reply was too large to read".to_string(),
+    }
+}
+
+fn summarise_error_body(body: &str) -> String {
+    fn shorten(s: &str) -> String {
+        let t: String = s.chars().take(ERROR_MESSAGE_CHARS).collect();
+        if t.len() < s.len() {
+            format!("{t}…")
+        } else {
+            t
+        }
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        let err = v.get("error").unwrap_or(&v);
+        let mut parts = Vec::new();
+        if let Some(m) = err
+            .as_str()
+            .or_else(|| err.get("message").and_then(|m| m.as_str()))
+        {
+            parts.push(shorten(m));
+        }
+        for key in ["type", "code"] {
+            match err.get(key) {
+                Some(Value::String(s)) => parts.push(format!("{key} {}", shorten(s))),
+                Some(Value::Number(n)) => parts.push(format!("{key} {n}")),
+                _ => {}
+            }
+        }
+        if parts.is_empty() {
+            return format!("a {}-byte JSON reply with no error message", body.len());
+        }
+        return parts.join("; ");
+    }
+    // A proxy's own error page is still recognised by cleanup_failure.
+    if body.to_ascii_lowercase().contains("proxy") {
+        return format!("a proxy's {}-byte error page", body.len());
+    }
+    format!("a {}-byte reply that was not JSON", body.len())
+}
+
 // Kōrero (v1.30.2): the non-streaming SAFETY NET below a failed stream was
 // doubly wrong for meetings — it inherited the 30 s total timeout and the
 // 1500-token cap, so on the rare provider that ignores `stream: true` it could
@@ -457,10 +513,7 @@ pub async fn send_chat_completion_with_schema(
 
     let status = response.status();
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read error response".to_string());
+        let error_text = error_detail(response).await;
         return Err(format!(
             "API request failed with status {}: {}",
             status, error_text
@@ -558,10 +611,7 @@ pub async fn send_chat_completion_meeting(
 
     let status = response.status();
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read error response".to_string());
+        let error_text = error_detail(response).await;
         return Err(format!(
             "API request failed with status {}: {}",
             status, error_text
@@ -711,10 +761,7 @@ pub async fn stream_chat_completion<F: FnMut(&str)>(
 
     let status = response.status();
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read error response".to_string());
+        let error_text = error_detail(response).await;
         return Err(format!(
             "API request failed with status {}: {}",
             status, error_text
@@ -981,20 +1028,20 @@ pub async fn fetch_models(
 
     let status = response.status();
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Unknown error".to_string());
+        let error_text = error_detail(response).await;
         return Err(format!(
             "Model list request failed ({}): {}",
             status, error_text
         ));
     }
 
-    let parsed: serde_json::Value = response
-        .json()
+    // Kōrero 1.57 (security scan, 11 Dec 2026): read with a ceiling, so an
+    // endpoint that streams without end cannot fill memory.
+    let body = crate::ollama_chat::read_bounded(response, MODEL_LIST_CAP)
         .await
-        .map_err(|e| format!("Failed to parse response: {}", e))?;
+        .map_err(|_| "The model list was larger than expected and was not read.".to_string())?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("Failed to parse response: {}", e))?;
 
     let mut models = Vec::new();
 
@@ -1467,6 +1514,33 @@ mod korero_149_proxy_tests {
 #[cfg(test)]
 mod korero_157_sse_tests {
     use super::*;
+
+    #[test]
+    fn error_bodies_keep_their_message_and_drop_echoed_input() {
+        let moderation = r#"{"error":{"code":403,"message":"Input was flagged","metadata":{"flagged_input":"my private dictation"}}}"#;
+        let s = summarise_error_body(moderation);
+        assert!(
+            s.contains("Input was flagged") && s.contains("code 403"),
+            "{s}"
+        );
+        assert!(!s.contains("private dictation"), "{s}");
+
+        // Ollama-style and the 404 the clean-up classifier looks for.
+        let s = summarise_error_body(r#"{"error":"model 'qwen3' not found"}"#);
+        assert_eq!(s, "model 'qwen3' not found");
+        let msg = format!("API request failed with status 404 Not Found: {s}");
+        assert_eq!(
+            crate::cleanup_failure::CleanupFailReason::classify(&msg),
+            crate::cleanup_failure::CleanupFailReason::ModelMissing
+        );
+
+        let s = summarise_error_body("<html>Squid proxy: access denied</html>");
+        assert!(s.contains("proxy") && !s.contains("Squid"), "{s}");
+        let s = summarise_error_body("echo: my private dictation");
+        assert!(!s.contains("private"), "{s}");
+        let long = format!(r#"{{"error":{{"message":"{}"}}}}"#, "x".repeat(5000));
+        assert!(summarise_error_body(&long).chars().count() <= ERROR_MESSAGE_CHARS + 1);
+    }
 
     #[test]
     fn sse_frames_split_terminators_and_characters_across_chunks() {
