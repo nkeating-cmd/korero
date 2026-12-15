@@ -19,7 +19,7 @@ The full notes for each release are on the [Releases page](https://github.com/nk
 **Safer**
 
 - _Install now_ waits while a meeting is recording, and says why.
-- Windows no longer runs an external post-processing script.
+- On Windows, Kōrero no longer pastes through an external script; it uses the normal paste instead.
 - Imported media plays from a list of the files you imported, not from a whole folder.
 - Settings and data commands only answer Kōrero's main window.
 - A saved AI key is only ever sent to the address it was saved for.
