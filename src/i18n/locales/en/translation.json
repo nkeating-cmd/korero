@@ -692,7 +692,9 @@
   "ollama": {
     "modelMissing": "{{model}} isn't downloaded in Ollama",
     "downloadIt": "Download it",
-    "chooseAnother": "Choose another model"
+    "chooseAnother": "Choose another model",
+    "noModelsSeen": "Ollama can't see its models. Its model folder may have changed after an update.",
+    "howToFix": "How to fix"
   },
   "inUse": {
     "choosePrompt": "Choose a prompt"

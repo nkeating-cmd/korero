@@ -649,10 +649,33 @@ async fn send_sized(
         let msg = ollama_json_error(&text).unwrap_or(text);
         // Kōrero 1.58: say plainly that the model isn't downloaded.
         if status == 404 && crate::cleanup_failure::is_missing_model_error(&msg) {
+            // An Ollama that lists no models at all has lost its model folder
+            // (L-031); downloading this one model again would not fix that.
+            if lists_no_models(&http, &base_url).await {
+                return Err(crate::cleanup_failure::no_models_seen_message());
+            }
             return Err(crate::cleanup_failure::model_missing_message(model));
         }
         return Err(format!("Ollama returned HTTP {status}: {msg}"));
     }
+}
+
+/// Kōrero 1.58: true when Ollama's `/api/tags` answers with an empty list.
+async fn lists_no_models(http: &reqwest::Client, base_url: &str) -> bool {
+    let url = format!("{}/api/tags", native_base(base_url));
+    let Ok(Ok(resp)) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), http.get(&url).send()).await
+    else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(text) = read_bounded(resp, SMALL_BODY).await else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .is_ok_and(|v| crate::commands::ollama::lists_no_models(&v))
 }
 
 /// One non-streamed answer. `Ok(None)` for empty content (so a dictation never

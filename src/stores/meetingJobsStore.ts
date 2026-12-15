@@ -36,7 +36,12 @@ import { logActivity } from "./activityStore";
 import i18n from "i18next";
 import { useNav } from "./navStore";
 import { useOllamaJob } from "./ollamaJobStore";
-import { missingOllamaModel } from "../lib/missingModel";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import {
+  MODEL_FOLDER_HELP,
+  missingOllamaModel,
+  ollamaSeesNoModels,
+} from "../lib/missingModel";
 import { cleanTopic, isPlaceholderTitle, TITLE_INPUT_CHARS, TITLE_PROMPT } from "../components/meetings/titles";
 import {
   createMeetingsBridge,
@@ -380,6 +385,19 @@ function toastMissingModel(model: string) {
   });
 }
 
+// Kōrero 1.58 (L-031): Ollama lists no models at all; point at the fix steps.
+function toastNoModelsSeen() {
+  toast.error(i18n.t("ollama.noModelsSeen"), {
+    duration: 20000,
+    action: {
+      label: i18n.t("ollama.howToFix"),
+      onClick: () => {
+        openUrl(MODEL_FOLDER_HELP).catch(() => {});
+      },
+    },
+  });
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -562,7 +580,8 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
         ((o) => reportLanding(o, NOTES_MSGS, args.meetingId, "notes")))(outcome);
     } catch (e) {
       const missing = missingOllamaModel(e);
-      if (!args.quietFail && missing) toastMissingModel(missing);
+      if (!args.quietFail && ollamaSeesNoModels(e)) toastNoModelsSeen();
+      else if (!args.quietFail && missing) toastMissingModel(missing);
       else if (!args.quietFail) toast.error(`${args.failLabel} failed: ${errText(e)}`);
       logActivity({
         status: "failed",

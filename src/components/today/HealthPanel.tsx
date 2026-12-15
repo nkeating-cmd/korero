@@ -16,6 +16,9 @@ import { readySummary } from "../../lib/readySummary";
 import { showVersionRow } from "../../lib/healthRows";
 import { useOllamaJob } from "../../stores/ollamaJobStore";
 import { useTranslation } from "react-i18next";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type { ModelPresence } from "@/bindings";
+import { MODEL_FOLDER_HELP } from "../../lib/missingModel";
 
 /**
  * Kōrero 1.42: "Ready to go". One look tells you whether dictation and
@@ -60,7 +63,7 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
   const [ollama, setOllama] = useState<{ installed: boolean; running: boolean } | null>(null);
   const [loaded, setLoaded] = useState<boolean | null>(null);
   // Kōrero 1.58: whether the chosen Ollama model is downloaded (null: unknown).
-  const [modelPresent, setModelPresent] = useState<boolean | null>(null);
+  const [modelPresent, setModelPresent] = useState<ModelPresence | null>(null);
 
   const provider = settings?.post_process_providers?.find(
     (p) => p.id === settings?.post_process_provider_id,
@@ -181,7 +184,21 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
           }
         : { label: "Set up", run: () => useNav.getState().go("postprocessing") },
     });
-  } else if (isOllama && ppModel && modelPresent === false) {
+  } else if (isOllama && ppModel && modelPresent === "no_models") {
+    // Kōrero 1.58 (L-031): Ollama lists nothing, so it has lost its folder.
+    checks.push({
+      id: "ai",
+      label: "Notes model",
+      detail: t("ollama.noModelsSeen"),
+      level: "warn",
+      action: {
+        label: t("ollama.howToFix"),
+        run: () => {
+          openUrl(MODEL_FOLDER_HELP).catch(() => {});
+        },
+      },
+    });
+  } else if (isOllama && ppModel && modelPresent === "missing") {
     checks.push({
       id: "ai",
       label: "Notes model",

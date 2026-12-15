@@ -644,9 +644,28 @@ pub(crate) fn find_in_tags(tags: &serde_json::Value, model: &str) -> Option<Opti
     }))
 }
 
+/// Kōrero 1.58: true when Ollama answered with a model list that is empty.
+/// On 15 Dec 2026 an Ollama update stopped reading its model folder through
+/// a junction and listed nothing, though every model was still on disk (L-031).
+pub(crate) fn lists_no_models(tags: &serde_json::Value) -> bool {
+    tags["models"].as_array().is_some_and(|l| l.is_empty())
+}
+
+/// Kōrero 1.58: what Ollama's model list says about the chosen model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelPresence {
+    /// The model is downloaded.
+    Present,
+    /// Ollama lists other models, not this one.
+    Missing,
+    /// Ollama lists no models at all: it can't see its model folder.
+    NoModels,
+}
+
 /// Kōrero 1.58: is `model` downloaded in the Ollama at `base_url`? `None`
 /// when Ollama didn't answer with a model list (stopped, or not Ollama).
-pub(crate) async fn model_present_at(base_url: &str, model: &str) -> Option<bool> {
+pub(crate) async fn model_present_at(base_url: &str, model: &str) -> Option<ModelPresence> {
     let native = crate::ollama_chat::native_base(base_url);
     let client = crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &native)
         .connect_timeout(Duration::from_secs(3))
@@ -658,8 +677,19 @@ pub(crate) async fn model_present_at(base_url: &str, model: &str) -> Option<bool
         return None;
     }
     let tags: serde_json::Value = resp.json().await.ok()?;
-    find_in_tags(&tags, model).map(|mb| mb.is_some())
+    presence(&tags, model)
 }
+
+/// What a model list means for `model`.
+fn presence(tags: &serde_json::Value, model: &str) -> Option<ModelPresence> {
+    let found = find_in_tags(tags, model)?;
+    Some(match found {
+        Some(_) => ModelPresence::Present,
+        None if lists_no_models(tags) => ModelPresence::NoModels,
+        None => ModelPresence::Missing,
+    })
+}
+
 
 /// Kōrero 1.58: the Today card asks this before a meeting ends, so a model
 /// missing from Ollama shows up there and not as a failed set of notes.
@@ -669,7 +699,7 @@ pub async fn ollama_model_present(
     caller: tauri::Window,
     base_url: String,
     model: String,
-) -> Result<Option<bool>, String> {
+) -> Result<Option<ModelPresence>, String> {
     super::require_main_window(&caller)?;
     if model.trim().is_empty() {
         return Ok(None);
@@ -686,6 +716,11 @@ mod korero_158_missing_model_tests {
     /// A tiny stand-in for Ollama on a free loopback port: `/api/tags` lists
     /// one other model, and a chat for any model answers Ollama's own 404.
     fn fake_ollama() -> String {
+        fake_ollama_with(r#"{"models":[{"name":"qwen3.5:4b","size":3000000000}]}"#)
+    }
+
+    /// The same stand-in with a chosen `/api/tags` answer.
+    fn fake_ollama_with(tags: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -718,10 +753,7 @@ mod korero_158_missing_model_tests {
                 let head = String::from_utf8_lossy(&got).to_string();
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
                 let (status, body) = if path == "/api/tags" {
-                    (
-                        "200 OK",
-                        r#"{"models":[{"name":"qwen3.5:4b","size":3000000000}]}"#,
-                    )
+                    ("200 OK", tags)
                 } else if path == "/api/chat" {
                     (
                         "404 Not Found",
@@ -744,9 +776,46 @@ mod korero_158_missing_model_tests {
     fn tags_without_the_model_say_it_is_missing() {
         let base = fake_ollama();
         let got = tauri::async_runtime::block_on(model_present_at(&base, "gemma4:12b"));
-        assert_eq!(got, Some(false));
+        assert_eq!(got, Some(ModelPresence::Missing));
         let got = tauri::async_runtime::block_on(model_present_at(&base, "qwen3.5:4b"));
-        assert_eq!(got, Some(true));
+        assert_eq!(got, Some(ModelPresence::Present));
+    }
+
+    /// Kōrero 1.58 (L-031): Ollama answers but lists no models at all, as on
+    /// 15 Dec 2026 when an update stopped it reading its model folder.
+    #[test]
+    fn an_empty_model_list_says_ollama_cant_see_its_models() {
+        let base = fake_ollama_with(r#"{"models":[]}"#);
+        let got = tauri::async_runtime::block_on(model_present_at(&base, "gemma4:12b"));
+        assert_eq!(got, Some(ModelPresence::NoModels));
+    }
+
+    #[test]
+    fn a_chat_when_ollama_lists_nothing_says_it_cant_see_its_models() {
+        let base = fake_ollama_with(r#"{"models":[]}"#);
+        let mut provider = crate::settings::get_default_settings()
+            .post_process_providers
+            .into_iter()
+            .find(|p| p.id == "ollama")
+            .expect("ollama provider");
+        provider.base_url = base;
+        let err = tauri::async_runtime::block_on(crate::ollama_chat::chat(
+            &provider,
+            "",
+            "gemma4:12b",
+            None,
+            "hello",
+            crate::ollama_chat::CallKind::Ask,
+        ))
+        .expect_err("no models is an error");
+        assert!(
+            err.starts_with(crate::cleanup_failure::NO_MODELS_SEEN),
+            "got: {err}"
+        );
+        assert_eq!(
+            crate::cleanup_failure::CleanupFailReason::classify(&err),
+            crate::cleanup_failure::CleanupFailReason::ModelMissing
+        );
     }
 
     #[test]

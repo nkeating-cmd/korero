@@ -17,6 +17,15 @@ use specta::Type;
 /// frontend matches it to offer "Download it" and "Choose another model".
 pub const NOT_DOWNLOADED: &str = "isn't downloaded in Ollama";
 
+/// Kōrero 1.58 (L-031): the start of the message when Ollama answers but
+/// lists no models at all. The frontend matches it to offer the fix steps.
+pub const NO_MODELS_SEEN: &str = "Ollama can't see its models";
+
+/// The whole message for that case.
+pub fn no_models_seen_message() -> String {
+    format!("{NO_MODELS_SEEN}. Its model folder may have changed after an update.")
+}
+
 /// Kōrero 1.58: what the person sees when the chosen model isn't in Ollama,
 /// instead of "Ollama returned HTTP 404: model 'x' not found".
 pub fn model_missing_message(model: &str) -> String {
@@ -146,6 +155,7 @@ impl CleanupFailReason {
             return Self::Unreachable;
         }
         if m.contains(&NOT_DOWNLOADED.to_ascii_lowercase())
+            || m.contains(&NO_MODELS_SEEN.to_ascii_lowercase())
             || (m.contains("404") && m.contains("not found") && m.contains("model"))
         {
             return Self::ModelMissing;
