@@ -331,6 +331,11 @@ export const RecorderCompanion: React.FC = () => {
           startedAt={startedAt}
           compact
           room={snap.recordingMode === "room"}
+          // 1.58 (D2): device menus, through the main window (this window
+          // can't call the backend itself).
+          options={snap.deviceOptions}
+          onChoose={(side, id) => send({ action: "device", side, id })}
+          onOpenMenu={() => send({ action: "devices" })}
         />
 
         {snap.systemCaptured === false && snap.recordingMode !== "room" && (

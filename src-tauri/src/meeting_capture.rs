@@ -624,7 +624,6 @@ pub(crate) fn create_wav(
 
 /// Kōrero (meetings reliability, 2026-09-25): live capture health counters.
 /// ONE test touches the statics, so parallel test threads cannot interleave.
-
 #[cfg(test)]
 mod korero_live_stats_tests {
     use super::*;

@@ -1,6 +1,6 @@
 // Kōrero 1.58 (D1): the entries of the meeting device pickers. Pure, so the
 // rules are tested without a window (unit-tests/deviceChoices.test.ts).
-import type { MeetingDeviceList } from "@/bindings";
+import type { DeviceChange, MeetingDeviceList } from "@/bindings";
 
 export type DeviceSide = "you" | "others";
 
@@ -60,4 +60,21 @@ export const deviceChoices = (
     ],
     value: saved.id,
   };
+};
+
+/**
+ * 1.58 (D2): a device change in words, for a toast and the meeting's "What
+ * happened" notes. `clock` formats the recording time (fmtClock).
+ */
+export const deviceNote = (
+  c: DeviceChange,
+  t: T,
+  clock: (secs: number) => string,
+): string => {
+  const side = c.side === "you" ? "You" : "Others";
+  const reason = ["user", "default", "lost", "missing"].includes(c.reason)
+    ? c.reason
+    : "user";
+  const key = `meetingDevices.changed${side}_${reason}`;
+  return t(key, { device: c.device, time: clock(c.at_secs) });
 };

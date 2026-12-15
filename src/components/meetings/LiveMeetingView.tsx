@@ -52,6 +52,7 @@ export const LiveMeetingView: React.FC = () => {
   const flags = useRecorder((s) => s.flags);
   const warnings = useRecorder((s) => s.warnings);
   const devices = useRecorder((s) => s.devices);
+  const deviceOptions = useRecorder((s) => s.deviceOptions);
   const systemCaptured = useRecorder((s) => s.systemCaptured);
   const captureError = useRecorder((s) => s.captureError);
   const mode = useRecorder((s) => s.mode);
@@ -255,7 +256,16 @@ export const LiveMeetingView: React.FC = () => {
           </span>
         </div>
 
-        <LiveMeters active={recording} paused={paused} devices={devices} startedAt={startedAt} room={room} />
+        <LiveMeters
+          active={recording}
+          paused={paused}
+          devices={devices}
+          startedAt={startedAt}
+          room={room}
+          options={deviceOptions}
+          onChoose={(side, id) => void useRecorder.getState().chooseDevice(side, id)}
+          onOpenMenu={() => void useRecorder.getState().loadDeviceOptions()}
+        />
 
         {systemCaptured === false && !room && (
           <p className="kx-banner kx-banner-warn">

@@ -7,14 +7,20 @@
 //! when the ID is gone. `meeting_want` is the one lookup the meeting, the
 //! device test and the device names shown in the UI all use.
 
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+
 use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 use crate::audio_toolkit::list_input_devices;
 use crate::meeting_capture::CpalSource;
-use crate::meeting_sink::{Opener, Side, Source, SourceLink, Want};
+use crate::meeting_sink::{
+    Clock, DeviceChange, DeviceEvent, Opener, Side, Sides, Source, SourceLink, SystemClock, Want,
+    Watch,
+};
 use crate::settings::MeetingDevice;
 
 /// One device in a picker.
@@ -291,12 +297,12 @@ impl DeviceOpener {
             };
             let following = id.is_none();
             match WasapiSource::open(id, link) {
-                Ok(s) => return Ok(Box::new(s)),
+                Ok(s) => Ok(Box::new(s)),
                 Err(crate::meeting_capture_wasapi::OpenFailed(e, Some(link))) if following => {
                     log::warn!("Native WASAPI loopback failed ({e}); trying cpal loopback.");
-                    return Self::cpal_loopback(link);
+                    Self::cpal_loopback(link)
                 }
-                Err(crate::meeting_capture_wasapi::OpenFailed(e, _)) => return Err(e),
+                Err(crate::meeting_capture_wasapi::OpenFailed(e, _)) => Err(e),
             }
         }
         #[cfg(not(windows))]
@@ -331,6 +337,133 @@ impl Opener for DeviceOpener {
     }
 }
 
+/// Only the default output for the console role matters: Others follows it.
+/// Capture defaults are ignored, so a Bluetooth headset that moves both the
+/// default microphone and output is still one change.
+#[cfg(windows)]
+pub(crate) fn is_followed_default(dir: &wasapi::Direction, role: &wasapi::Role) -> bool {
+    matches!(dir, wasapi::Direction::Render) && matches!(role, wasapi::Role::Console)
+}
+
+/// The meeting's device watcher: one thread that receives lost-device
+/// reports from Sources and default-output changes from Windows
+/// (IMMNotificationClient), waits for them to settle (`Watch`, 500 ms), then
+/// switches the affected side.
+pub(crate) fn spawn_watcher(
+    sides: Arc<Mutex<Option<Sides>>>,
+    opener: Arc<dyn Opener>,
+    rx: mpsc::Receiver<DeviceEvent>,
+    tx: mpsc::Sender<DeviceEvent>,
+    app: AppHandle,
+) -> Option<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("meeting-device-watch".into())
+        .spawn(move || {
+            #[cfg(windows)]
+            let _registration = {
+                let _ = wasapi::initialize_mta();
+                register_default_output(tx.clone())
+            };
+            #[cfg(not(windows))]
+            let _ = &tx;
+            let clock = SystemClock::new();
+            let mut watch = Watch::default();
+            let mut told = [false; 2];
+            loop {
+                match rx.recv_timeout(watch.wait(clock.now())) {
+                    Ok(DeviceEvent::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Ok(ev) => watch.note(&ev, clock.now()),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                if !watch.due(clock.now()) {
+                    continue;
+                }
+                let mut guard = sides.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(s) = guard.as_mut() else { break };
+                for r in watch.reconcile(s, &*opener, clock.now()) {
+                    match r {
+                        Ok(change) => {
+                            told = [false; 2];
+                            announce(&app, &change);
+                        }
+                        Err((side, e)) => {
+                            log::warn!("Meeting {} device fallback failed: {e}", side.tag());
+                            if !told[side.index()] {
+                                told[side.index()] = true;
+                                let msg = switch_error(side, e);
+
+                                let _ = app.emit(
+                                    "meeting-device-switch-failed",
+                                    SwitchFailed {
+                                        side: side.tag().to_string(),
+                                        error: msg,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .ok()
+}
+
+#[derive(Serialize, Clone)]
+struct SwitchFailed {
+    side: String,
+    error: String,
+}
+
+/// A failed switch in words: WASAPI's error codes are named for Others.
+pub(crate) fn switch_error(side: Side, e: String) -> String {
+    #[cfg(windows)]
+    if side == Side::Others {
+        return crate::meeting_capture_wasapi::describe_wasapi_error(&e);
+    }
+    let _ = side;
+    e
+}
+
+/// Tell every window a side changed device, and let the health checks start
+/// afresh for it (its loudest sound so far belonged to the old device).
+pub(crate) fn announce(app: &AppHandle, change: &DeviceChange) {
+    crate::meeting_capture::live_stats(&change.side)
+        .peak_rms_micro
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    log::info!(
+        "Meeting {} device now {} ({} at {} s)",
+        change.side,
+        change.device,
+        change.reason,
+        change.at_secs
+    );
+    let _ = app.emit("meeting-device-changed", change.clone());
+}
+
+#[cfg(windows)]
+fn register_default_output(
+    tx: mpsc::Sender<DeviceEvent>,
+) -> Option<(wasapi::DeviceEnumerator, wasapi::DeviceEventRegistration)> {
+    let en = wasapi::DeviceEnumerator::new().ok()?;
+    let mut cb = wasapi::DeviceEventCallbacks::new();
+    // Called on a Windows audio thread: post and return at once.
+    let tx = Mutex::new(tx);
+    cb.set_default_device_callback(move |dir, role, id| {
+        if is_followed_default(&dir, &role) {
+            if let Ok(t) = tx.lock() {
+                let _ = t.send(DeviceEvent::DefaultOutput(id));
+            }
+        }
+    });
+    match en.register_notification_callback(cb) {
+        Ok(reg) => Some((en, reg)),
+        Err(e) => {
+            log::warn!("Could not watch for default-device changes: {e}");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,5 +494,18 @@ mod tests {
         assert_eq!(pick(&stored, &list).unwrap().id, "{new-id}");
         // Neither: not connected.
         assert!(pick(&stored, &[entry("{x}", "Laptop Mic")]).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_console_render_default_is_followed() {
+        use wasapi::{Direction, Role};
+        assert!(is_followed_default(&Direction::Render, &Role::Console));
+        assert!(!is_followed_default(
+            &Direction::Render,
+            &Role::Communications
+        ));
+        assert!(!is_followed_default(&Direction::Render, &Role::Multimedia));
+        assert!(!is_followed_default(&Direction::Capture, &Role::Console));
     }
 }

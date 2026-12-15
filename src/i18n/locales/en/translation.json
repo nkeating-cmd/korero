@@ -792,6 +792,21 @@
     "hint": "Only meetings use these. Your dictation microphone stays as it is.",
     "loading": "Looking for devices…",
     "saveFailed": "Couldn't save the device: {{error}}",
-    "noCallAudio": "No call audio captured ({{name}}). If your call plays through another device, such as a headset, choose it under Call audio, then test again with audio playing."
+    "noCallAudio": "No call audio captured ({{name}}). If your call plays through another device, such as a headset, choose it under Call audio, then test again with audio playing.",
+    "change": "Change device",
+    "changeYou": "Change microphone",
+    "changeOthers": "Change call audio device",
+    "changedYou_user": "Microphone changed to {{device}} at {{time}}",
+    "changedYou_default": "Microphone changed to {{device}} at {{time}}",
+    "changedYou_lost": "The microphone was disconnected at {{time}}, so Kōrero switched to {{device}}",
+    "changedYou_missing": "The chosen microphone wasn't connected, so Kōrero recorded {{device}}",
+    "changedOthers_user": "Call audio changed to {{device}} at {{time}}",
+    "changedOthers_default": "Call audio followed the Windows default to {{device}} at {{time}}",
+    "changedOthers_lost": "The call audio device was disconnected at {{time}}, so Kōrero switched to {{device}}",
+    "changedOthers_missing": "The chosen call audio device wasn't connected, so Kōrero recorded {{device}}",
+    "switchFailed": "Couldn't switch device, so the current one keeps recording. {{error}}",
+    "fallbackFailedYou": "The microphone stopped and Kōrero couldn't switch to another one. {{error}}",
+    "fallbackFailedOthers": "The call audio device stopped and Kōrero couldn't switch to another one. {{error}}",
+    "roomSpeakerSplit": "The microphone changed at {{time}}. In an in-the-room meeting the speaker labels may split there: one person can show up as two speakers."
   }
 }

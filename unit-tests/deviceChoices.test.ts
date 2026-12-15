@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { deviceChoices } from "../src/components/meetings/deviceChoices";
+import {
+  deviceChoices,
+  deviceNote,
+} from "../src/components/meetings/deviceChoices";
 import type { MeetingDeviceList } from "../src/bindings";
 
 const t = (key: string, vars?: Record<string, string>) =>
@@ -73,5 +76,48 @@ describe("meeting device pickers", () => {
       value: "{gone}",
       label: "meetingDevices.notConnected(Old Headset)",
     });
+  });
+});
+
+describe("device change notes", () => {
+  const tv = (key: string, vars?: Record<string, string>) =>
+    `${key}|${Object.entries(vars ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(",")}`;
+  const clock = (s: number) =>
+    `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+  test("each side and reason has its own wording, with the device and time", () => {
+    expect(
+      deviceNote(
+        { side: "you", device: "BRIO", at_secs: 754, reason: "user" },
+        tv,
+        clock,
+      ),
+    ).toBe("meetingDevices.changedYou_user|device=BRIO,time=12:34");
+    expect(
+      deviceNote(
+        { side: "others", device: "PRO X 2", at_secs: 61, reason: "lost" },
+        tv,
+        clock,
+      ),
+    ).toBe("meetingDevices.changedOthers_lost|device=PRO X 2,time=1:01");
+    expect(
+      deviceNote(
+        { side: "others", device: "Speakers", at_secs: 0, reason: "default" },
+        tv,
+        clock,
+      ),
+    ).toBe("meetingDevices.changedOthers_default|device=Speakers,time=0:00");
+  });
+
+  test("an unknown reason reads as a chosen change, never a missing key", () => {
+    expect(
+      deviceNote(
+        { side: "you", device: "Mic", at_secs: 5, reason: "later" },
+        tv,
+        clock,
+      ),
+    ).toBe("meetingDevices.changedYou_user|device=Mic,time=0:05");
   });
 });

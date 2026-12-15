@@ -191,6 +191,9 @@ pub(crate) struct OpenFailed(pub(crate) String, pub(crate) Option<SourceLink>);
 type InitResult = Result<(String, String), (String, SourceLink)>;
 
 impl WasapiSource {
+    // Opened once per device change; the link travels back in the error so
+    // the caller can reuse it, hence the large Err.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn open(id: Option<String>, link: SourceLink) -> Result<Self, OpenFailed> {
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();

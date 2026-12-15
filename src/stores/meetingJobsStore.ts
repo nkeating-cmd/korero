@@ -31,7 +31,7 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
-import { commands } from "@/bindings";
+import { commands, type DeviceChange } from "@/bindings";
 import { logActivity } from "./activityStore";
 import i18n from "i18next";
 import { useNav } from "./navStore";
@@ -263,6 +263,8 @@ interface MeetingJobsState {
       system_path: string | null;
       /** 1.42: why a side is empty or was rebuilt, in plain English. */
       warnings: string[];
+      /** 1.58 (D2): devices that changed during the meeting. */
+      device_changes: DeviceChange[];
     }) => MeetingDoc;
     }) => Promise<"saved" | "store-failed" | "stop-failed" | "nothing">;
 }
@@ -1145,6 +1147,7 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
           mic_path,
           system_path,
           warnings,
+          device_changes: res.data.device_changes ?? [],
         });
         const outcome = await meetingsBridge.deliverNew(m, true);
         if (outcome === "failed") {

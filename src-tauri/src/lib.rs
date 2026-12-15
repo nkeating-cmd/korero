@@ -675,6 +675,7 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             meeting::meeting_test_capture,
             meeting::meeting_list_devices,
             meeting::meeting_set_device,
+            meeting::meeting_switch_device,
             // Kōrero fork (v1.13.6): recording retention / deletion.
             meeting::meeting_delete_recording,
             // Kōrero fork (v1.14.2): restore recording UI after page remount.

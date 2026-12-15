@@ -10,6 +10,16 @@ pub struct FrameResampler {
     in_buf: Vec<f32>,
     frame_samples: usize,
     pending: Vec<f32>,
+    /// Kōrero 1.58: output samples still to drop (the resampler's delay).
+    skip: usize,
+    /// Kōrero 1.58: the delay was dropped at the start, so lush_exact
+    /// returns it at the end.
+    aligned: bool,
+    /// Kōrero 1.58: input samples taken and resampler output produced so
+    /// far, so lush_exact knows exactly how much output is still owed.
+    fed: u64,
+    produced: u64,
+    ratio: f64,
 }
 
 impl FrameResampler {
@@ -31,7 +41,23 @@ impl FrameResampler {
             in_buf: Vec::with_capacity(chunk_in),
             frame_samples,
             pending: Vec::with_capacity(frame_samples),
+            skip: 0,
+            aligned: false,
+            fed: 0,
+            produced: 0,
+            ratio: out_hz as f64 / in_hz as f64,
         }
+    }
+
+    /// Kōrero 1.58: drop the resampler's start-up delay, so output sample n
+    /// matches input time n. A meeting changing device mid-recording needs
+    /// this, or every change would add the delay's worth of silence.
+    pub fn aligned(mut self) -> Self {
+        if let Some(r) = &self.resampler {
+            self.skip = r.output_delay();
+            self.aligned = true;
+        }
+        self
     }
 
     pub fn push(&mut self, mut src: &[f32], mut emit: impl FnMut(&[f32])) {
@@ -44,6 +70,7 @@ impl FrameResampler {
             let space = self.chunk_in - self.in_buf.len();
             let take = space.min(src.len());
             self.in_buf.extend_from_slice(&src[..take]);
+            self.fed += take as u64;
             src = &src[take..];
 
             if self.in_buf.len() == self.chunk_in {
@@ -56,6 +83,7 @@ impl FrameResampler {
                 {
                     // let duration = start.elapsed();
                     // log::debug!("Resampler took: {:?}", duration);
+                    self.produced += out[0].len() as u64;
                     self.emit_frames(&out[0], &mut emit);
                 }
                 self.in_buf.clear();
@@ -90,26 +118,42 @@ impl FrameResampler {
     /// and a whole frame).
     pub fn flush_exact(&mut self, mut emit: impl FnMut(&[f32])) {
         if let Some(ref mut resampler) = self.resampler {
-            let real = self.in_buf.len();
-            if real > 0 {
-                let ratio = resampler.output_frames_max() as f64 / self.chunk_in as f64;
-                let keep = ((real as f64) * ratio).round() as usize;
-                self.in_buf.resize(self.chunk_in, 0.0);
-                if let Ok(out) = resampler.process(&[&self.in_buf[..]], None) {
-                    let keep = keep.min(out[0].len());
-                    let data = out[0][..keep].to_vec();
-                    self.emit_frames(&data, &mut emit);
-                }
-                self.in_buf.clear();
+            // All the output the real input is owed: its length at the new
+            // rate, plus the delay when it was dropped at the start. The FFT
+            // resampler holds back a block or two, so zero input pushes the
+            // rest out; anything past the owed length is padding and dropped.
+            let mut owed = (self.fed as f64 * self.ratio).round() as u64;
+            if self.aligned {
+                owed += resampler.output_delay() as u64;
             }
+            let mut tail = Vec::new();
+            for _ in 0..8 {
+                if self.produced >= owed {
+                    break;
+                }
+                self.in_buf.resize(self.chunk_in, 0.0);
+                let Ok(out) = resampler.process(&[&self.in_buf[..]], None) else {
+                    break;
+                };
+                self.in_buf.clear();
+                let take = ((owed - self.produced) as usize).min(out[0].len());
+                tail.extend_from_slice(&out[0][..take]);
+                self.produced += out[0].len() as u64;
+            }
+            self.in_buf.clear();
+            self.emit_frames(&tail, &mut emit);
         }
         if !self.pending.is_empty() {
             emit(&self.pending);
             self.pending.clear();
         }
     }
-
     fn emit_frames(&mut self, mut data: &[f32], emit: &mut impl FnMut(&[f32])) {
+        if self.skip > 0 {
+            let n = self.skip.min(data.len());
+            data = &data[n..];
+            self.skip -= n;
+        }
         while !data.is_empty() {
             let space = self.frame_samples - self.pending.len();
             let take = space.min(data.len());

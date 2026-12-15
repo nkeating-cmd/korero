@@ -771,7 +771,7 @@ async meetingStartCapture(room: boolean | null) : Promise<Result<boolean, string
     else return { status: "error", error: e  as any };
 }
 },
-async meetingStopCapture() : Promise<Result<{ you: string; others: string; segments: Array<{ source: string; text: string }>; mic_path: string | null; system_path: string | null; warnings: string[] }, string>> {
+async meetingStopCapture() : Promise<Result<{ you: string; others: string; segments: Array<{ source: string; text: string }>; mic_path: string | null; system_path: string | null; warnings: string[]; device_changes: DeviceChange[] }, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_stop_capture") };
 } catch (e) {
@@ -918,6 +918,14 @@ async meetingListDevices() : Promise<Result<MeetingDeviceList, string>> {
 async meetingSetDevice(side: string, deviceId: string | null) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_set_device", { side, deviceId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingSwitchDevice(side: string, deviceId: string | null) : Promise<Result<DeviceChange | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_switch_device", { side, deviceId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1585,6 +1593,7 @@ export type CheckStatus = "pass" | "warn" | "fail" | "not_checked" | "skipped"
 export type CleanupFailReason = "not_set_up" | "unreachable" | "proxy_blocked" | "model_missing" | "out_of_memory" | "too_long" | "timed_out" | "key_rejected" | "http_error" | "empty" | "still_running" | "came_late" | "other"
 export type ClipboardHandling = "dont_modify" | "copy_to_clipboard"
 export type CustomSounds = { start: boolean; stop: boolean }
+export type DeviceChange = { side: string; device: string; at_secs: number; reason: string }
 export type DeviceEntry = { id: string; name: string; is_default: boolean }
 export type DoctorReport = { mode: CheckMode; verdict: Verdict; checks: CheckResult[]; report_text: string; took_ms: number }
 export type EngineType = "Whisper" | "Parakeet" | "Moonshine" | "MoonshineStreaming" | "SenseVoice" | "GigaAM" | "Canary" | "Cohere" | "Cohere2"

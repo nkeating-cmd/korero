@@ -30,7 +30,8 @@ use crate::meeting_capture::{
 };
 use crate::meeting_devices::{meeting_want, DeviceOpener, MeetingDeviceList};
 use crate::meeting_sink::{
-    DeviceEvent, Opener, RecordingClock, Side, SideCapture, Sink, SinkCounts, Want,
+    DeviceChange, DeviceEvent, Opener, RecordingClock, Side, SideCapture, Sides, Sink, SinkCounts,
+    SwapCounts, Want,
 };
 use crate::managers::audio::AudioRecordingManager;
 use crate::managers::transcription::TranscriptionManager;
@@ -132,6 +133,9 @@ pub struct MeetingResult {
     /// transcription missed parts. Previously the only signal was an empty
     /// transcript, with no reason attached.
     pub warnings: Vec<String>,
+    /// Kōrero 1.58 (D2): devices that changed during the meeting, for its
+    /// "What happened" notes (worded, and translated, by the UI).
+    pub device_changes: Vec<DeviceChange>,
 }
 
 /// v1.17.0: one chronological transcript segment. `source` is "you" or
@@ -175,8 +179,16 @@ pub struct RecordingFile {
 /// 1.58 (D1): each side is a long-lived Sink with a replaceable Source
 /// (meeting_sink.rs).
 struct ActiveCapture {
-    mic: SideCapture,
-    system: Option<SideCapture>,
+    /// Both sides. Shared with the device watcher and meeting_switch_device
+    /// (1.58, D2), which swap a side's Source while the meeting records.
+    sides: Arc<Mutex<Option<Sides>>>,
+    system_captured: bool,
+    opener: Arc<DeviceOpener>,
+    /// The device watcher thread and its event channel (Stop ends it).
+    watcher: Option<(
+        std::thread::JoinHandle<()>,
+        std::sync::mpsc::Sender<DeviceEvent>,
+    )>,
     /// Phase B (v1.14.0): transcript accumulated live during the meeting.
     live: Arc<LiveTranscript>,
     /// Phase B: the segment-transcription consumer thread; joined on stop
@@ -520,6 +532,7 @@ pub(crate) fn clean_segment_text(text: &str, peak_rms: Option<f32>) -> Option<St
 /// is tried before giving up; the second value is then true, so the meeting
 /// can say so. The WAV is created new by the Sink and removed again if no
 /// device opens.
+#[allow(clippy::too_many_arguments)]
 fn start_side(
     app: &AppHandle,
     opener: &dyn Opener,
@@ -678,6 +691,8 @@ pub async fn meeting_start_capture(
     let live = Arc::new(LiveTranscript::default());
     // v1.19.0 / 1.58: one recording clock (and pause flag) for both sides.
     let clock = Arc::new(RecordingClock::system());
+    // 1.58 (D2): device swaps per side, so the health check starts afresh.
+    let swaps = Arc::new(SwapCounts::default());
     // Kōrero (meetings reliability, 2026-09-25): fresh health counters for this
     // meeting, and a flag the consumer reads to know whether a system-audio
     // capture exists at all (it is only known after the consumer starts).
@@ -689,6 +704,7 @@ pub async fn meeting_start_capture(
         let tm = transcription_manager.inner().clone();
         let app_ev = app.clone();
         let system_on = system_on.clone();
+        let swaps = swaps.clone();
         std::thread::spawn(move || {
             #[derive(serde::Serialize, Clone)]
             struct LiveEvent {
@@ -706,26 +722,20 @@ pub async fn meeting_start_capture(
             // the capture-health check below still runs while a stream is
             // producing no segments at all — which is exactly the case it is
             // there to catch.
-            let mut warned: Vec<CaptureIssue> = Vec::new();
+            let mut health = HealthWatch::default();
             loop {
                 let seg = match seg_rx.recv_timeout(Duration::from_secs(5)) {
                     Ok(seg) => Some(seg),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 };
-                let you_h = SourceHealth::of(live_stats("you"));
-                let others_h = SourceHealth::of(live_stats("others"));
-                for issue in capture_issues(
-                    you_h,
-                    others_h,
+                let (issues, you_h, others_h) = health.check(
+                    SourceHealth::of(live_stats("you")),
+                    SourceHealth::of(live_stats("others")),
+                    swaps.get(),
                     system_on.load(Ordering::Relaxed),
-                    MIC_SILENT_WARN_SECS,
-                    SYSTEM_SILENT_WARN_SECS,
-                ) {
-                    if warned.contains(&issue) {
-                        continue;
-                    }
-                    warned.push(issue);
+                );
+                for issue in issues {
                     let msg = issue_message(issue, you_h, others_h, true, room);
                     log::warn!("Meeting capture health: {msg}");
                     use tauri::Emitter;
@@ -783,12 +793,12 @@ pub async fn meeting_start_capture(
     // 1.58 (D1): each side opens the device chosen for meetings (You: the
     // dictation microphone unless another was chosen; Others: Windows'
     // default output unless another was chosen), falling back to the default.
-    // Lost-device reports go nowhere yet: the receiver is dropped.
-    let opener = DeviceOpener::new(Some(app.clone()));
-    let (events, _) = std::sync::mpsc::channel::<DeviceEvent>();
+    // Lost-device reports and default-output changes go to the watcher.
+    let opener = Arc::new(DeviceOpener::new(Some(app.clone())));
+    let (events, events_rx) = std::sync::mpsc::channel::<DeviceEvent>();
     let mic = start_side(
         &app,
-        &opener,
+        &*opener,
         Side::You,
         you_path,
         clock.clone(),
@@ -796,8 +806,8 @@ pub async fn meeting_start_capture(
         true,
         events.clone(),
     );
-    let mic = match mic {
-        Ok((m, _)) => m,
+    let (mic, mic_missing) = match mic {
+        Ok(m) => m,
         Err(e) => {
             MEETING_ACTIVE.store(false, Ordering::Relaxed);
             // seg_tx (and the clone, on the failed sink) drop here, so the
@@ -818,15 +828,15 @@ pub async fn meeting_start_capture(
     } else {
         match start_side(
             &app,
-            &opener,
+            &*opener,
             Side::Others,
             others_path,
             clock.clone(),
             Some(seg_tx),
             true,
-            events,
+            events.clone(),
         ) {
-            Ok((s, _)) => Some(s),
+            Ok(s) => Some(s),
             Err(e) => {
                 log::warn!("Meeting: system audio capture failed: {e}");
                 None
@@ -835,7 +845,7 @@ pub async fn meeting_start_capture(
     };
     let system_captured = system.is_some();
     system_on.store(system_captured, Ordering::Relaxed);
-    if let Some(s) = &system {
+    if let Some((s, _)) = &system {
         log::info!("Meeting system capture started on {}.", s.name());
     } else if room {
         log::info!("Meeting in the room: recording the microphone only.");
@@ -843,9 +853,32 @@ pub async fn meeting_start_capture(
         log::warn!("Meeting: system-loopback capture unavailable; recording microphone only.");
     }
 
+    // A chosen device that wasn't there at Start is a "What happened" note.
+    let (system, sys_missing) = match system {
+        Some((s, missing)) => (Some(s), missing),
+        None => (None, false),
+    };
+    let mut sides = Sides::new(mic, system, clock.clone(), swaps);
+    for (side, missing) in [(Side::You, mic_missing), (Side::Others, sys_missing)] {
+        if let Some(name) = sides.get(side).filter(|_| missing).map(|s| s.name()) {
+            sides.note(side, name, "missing");
+        }
+    }
+    let sides = Arc::new(Mutex::new(Some(sides)));
+    let watcher = crate::meeting_devices::spawn_watcher(
+        sides.clone(),
+        opener.clone(),
+        events_rx,
+        events.clone(),
+        app.clone(),
+    )
+    .map(|h| (h, events));
+
     *guard = Some(ActiveCapture {
-        mic,
-        system,
+        sides,
+        system_captured,
+        opener,
+        watcher,
         live,
         consumer: Some(consumer),
         clock,
@@ -876,7 +909,7 @@ pub async fn meeting_recording_status(
     Ok(guard.as_ref().map(|c| MeetingStatus {
         // v1.19.0: elapsed excludes paused time.
         elapsed_secs: c.elapsed().as_secs().min(u32::MAX as u64) as u32,
-        system_captured: c.system.is_some(),
+        system_captured: c.system_captured,
         paused: c.is_paused(),
         room: crate::meeting_capture::ROOM_MODE.load(Ordering::Relaxed),
     }))
@@ -938,12 +971,30 @@ pub async fn meeting_stop_capture(
     // Joins are BOUNDED by design (the capture worker uses a timed recv), so a
     // silent loopback can no longer wedge the stop path.
     let ActiveCapture {
-        mic,
-        system,
+        sides,
+        system_captured: _,
+        opener: _,
+        watcher,
         live,
         consumer,
         clock: _,
     } = capture;
+    // 1.58 (D2): the watcher goes first, so nothing swaps a side mid-stop.
+    if let Some((handle, tx)) = watcher {
+        let _ = tx.send(DeviceEvent::Stop);
+        let _ = tauri::async_runtime::spawn_blocking(move || handle.join()).await;
+    }
+    let sides = sides
+        .lock()
+        .map_err(|_| "lock poisoned")?
+        .take()
+        .ok_or("No meeting is being recorded.")?;
+    let device_changes = sides.changes.clone();
+    let Sides {
+        you: mic,
+        others: system,
+        ..
+    } = sides;
     let mic_pathbuf = mic.path().clone();
     let sys_pathbuf = system.as_ref().map(|s| s.path().clone());
     // Whether a system-audio capture ran at all (its WAV may still be
@@ -1096,6 +1147,7 @@ pub async fn meeting_stop_capture(
         mic_path,
         system_path,
         warnings,
+        device_changes,
     })
 }
 
@@ -2583,6 +2635,68 @@ fn capture_issues(
     v
 }
 
+/// Kōrero 1.58 (D2): the live health check's memory. Each issue is said once,
+/// but after a side changes device its issue may be said again, and the
+/// check judges only the audio since the change (the old device's silence
+/// says nothing about the new one).
+#[derive(Default)]
+struct HealthWatch {
+    warned: Vec<CaptureIssue>,
+    seen: [u64; 2],
+    base: [SourceHealth; 2],
+}
+
+impl CaptureIssue {
+    /// The side an issue is about: 0 = You, 1 = Others.
+    fn side(self) -> usize {
+        match self {
+            CaptureIssue::MicSilent => 0,
+            CaptureIssue::SystemSilent => 1,
+        }
+    }
+}
+
+impl HealthWatch {
+    /// New issues to warn about, with the health they were judged on.
+    /// you/others are the meeting's running totals; swaps how many
+    /// times each side has changed device.
+    fn check(
+        &mut self,
+        you: SourceHealth,
+        others: SourceHealth,
+        swaps: [u64; 2],
+        system_on: bool,
+    ) -> (Vec<CaptureIssue>, SourceHealth, SourceHealth) {
+        for (side, &n) in swaps.iter().enumerate() {
+            if n != self.seen[side] {
+                self.seen[side] = n;
+                self.warned.retain(|w| w.side() != side);
+                self.base = [you, others];
+            }
+        }
+        let since = |now: SourceHealth, base: SourceHealth| SourceHealth {
+            secs: now.secs.saturating_sub(base.secs),
+            loud_frames: now.loud_frames.saturating_sub(base.loud_frames),
+            peak_rms: now.peak_rms,
+        };
+        let (you, others) = (since(you, self.base[0]), since(others, self.base[1]));
+        let mut new = Vec::new();
+        for issue in capture_issues(
+            you,
+            others,
+            system_on,
+            MIC_SILENT_WARN_SECS,
+            SYSTEM_SILENT_WARN_SECS,
+        ) {
+            if !self.warned.contains(&issue) {
+                self.warned.push(issue);
+                new.push(issue);
+            }
+        }
+        (new, you, others)
+    }
+}
+
 /// "−52 dBFS" for a peak RMS in 0..1; the speech gate (0.010) is −40 dBFS.
 fn fmt_dbfs(rms: f32) -> String {
     if rms <= 0.0 {
@@ -3147,12 +3261,13 @@ pub async fn meeting_capture_devices(
     {
         let guard = meeting.active.lock().map_err(|_| "lock poisoned")?;
         if let Some(c) = guard.as_ref() {
-            return Ok(CaptureDevices {
-                mic: c.mic.name(),
-                system: c.system.as_ref().map(|s| s.name()).unwrap_or_else(|| {
-                    crate::meeting_devices::describe(&app, Side::Others, &Want::Default)
-                }),
-            });
+            let sides = c.sides.lock().map_err(|_| "lock poisoned")?;
+            if let Some(s) = sides.as_ref() {
+                return Ok(CaptureDevices {
+                    mic: s.you.name(),
+                    system: s.others.as_ref().map(|o| o.name()).unwrap_or_default(),
+                });
+            }
         }
     }
     let a = app.clone();
@@ -3172,6 +3287,58 @@ pub async fn meeting_list_devices(app: AppHandle) -> Result<MeetingDeviceList, S
     tauri::async_runtime::spawn_blocking(move || crate::meeting_devices::device_list(&app))
         .await
         .map_err(|e| format!("Device lookup failed: {e}"))
+}
+
+/// Kōrero 1.58 (D2): change a side's device while the meeting records. The
+/// new device opens first; if it can't, the old one keeps recording and the
+/// error says why. On success the choice is also saved for later meetings,
+/// and every window hears meeting-device-changed. Not recording: the same
+/// as meeting_set_device.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_switch_device(
+    app: AppHandle,
+    meeting: State<'_, Arc<MeetingRecorder>>,
+    side: String,
+    device_id: Option<String>,
+) -> Result<Option<DeviceChange>, String> {
+    let side_v = Side::parse(&side).ok_or("Unknown side.")?;
+    let live = {
+        let guard = meeting.active.lock().map_err(|_| "lock poisoned")?;
+        guard.as_ref().map(|c| (c.sides.clone(), c.opener.clone()))
+    };
+    let Some((sides, opener)) = live else {
+        meeting_set_device(app, side, device_id).await?;
+        return Ok(None);
+    };
+    let id = device_id.clone();
+    let choice = tauri::async_runtime::spawn_blocking(move || {
+        crate::meeting_devices::choice_for(side_v, id)
+    })
+    .await
+    .map_err(|e| format!("Device lookup failed: {e}"))??;
+    let want = match &choice {
+        Some(d) => Want::Device {
+            id: d.id.clone(),
+            name: d.name.clone(),
+        },
+        None => Want::Default,
+    };
+    let change = tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = sides.lock().map_err(|_| "lock poisoned".to_string())?;
+        let s = guard
+            .as_mut()
+            .ok_or_else(|| "The meeting has stopped.".to_string())?;
+        s.switch(&*opener, side_v, want, "user")
+    })
+    .await
+    .map_err(|e| format!("Device switch failed: {e}"))?
+    .map_err(|e| crate::meeting_devices::switch_error(side_v, e))?;
+    let mut s = crate::settings::get_settings(&app);
+    crate::settings::apply_meeting_device(&mut s, side_v == Side::Others, choice);
+    crate::settings::write_settings(&app, s);
+    crate::meeting_devices::announce(&app, &change);
+    Ok(Some(change))
 }
 
 /// Kōrero 1.58 (D1): choose the device a side of the next meeting records
@@ -3620,6 +3787,27 @@ mod korero_meetings_reliability_tests {
         assert!(live(health(20, 0, 0.0), health(0, 0, 0.0), false).is_empty());
     }
 
+    #[test]
+    fn a_silent_mic_warning_fires_again_after_a_device_swap() {
+        // Kōrero 1.58 (D2): each warning is said once, but a new device
+        // deserves its own check: the BRIO swapped for a muted headset mic
+        // must be reported too.
+        let mut w = HealthWatch::default();
+        let quiet = health(0, 0, 0.0);
+        let (first, _, _) = w.check(health(130, 0, 0.004), quiet, [0, 0], false);
+        assert_eq!(first, vec![CaptureIssue::MicSilent]);
+        let (repeat, _, _) = w.check(health(135, 0, 0.004), quiet, [0, 0], false);
+        assert!(repeat.is_empty(), "once");
+        // The microphone changes at 140 s: its silence so far is the old device's.
+        let (swapped, _, _) = w.check(health(140, 0, 0.004), quiet, [1, 0], false);
+        assert!(swapped.is_empty());
+        let (still, you, _) = w.check(health(200, 0, 0.004), quiet, [1, 0], false);
+        assert!(still.is_empty(), "only 60 s on the new device");
+        assert_eq!(you.secs, 60);
+        let (again, _, _) = w.check(health(265, 0, 0.004), quiet, [1, 0], false);
+        let silent = vec![CaptureIssue::MicSilent];
+        assert_eq!(again, silent, "the new device is silent too");
+    }
     #[test]
     fn one_loud_frame_means_the_mic_is_working() {
         let issues = live(health(600, 1, 0.2), health(600, 50, 0.1), true);
