@@ -3283,7 +3283,11 @@ pub async fn meeting_capture_devices(
 /// with the meeting's saved choices.
 #[tauri::command]
 #[specta::specta]
-pub async fn meeting_list_devices(app: AppHandle) -> Result<MeetingDeviceList, String> {
+pub async fn meeting_list_devices(
+    caller: tauri::Window,
+    app: AppHandle,
+) -> Result<MeetingDeviceList, String> {
+    crate::commands::require_main_window(&caller)?;
     tauri::async_runtime::spawn_blocking(move || crate::meeting_devices::device_list(&app))
         .await
         .map_err(|e| format!("Device lookup failed: {e}"))
@@ -3297,18 +3301,20 @@ pub async fn meeting_list_devices(app: AppHandle) -> Result<MeetingDeviceList, S
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_switch_device(
+    caller: tauri::Window,
     app: AppHandle,
     meeting: State<'_, Arc<MeetingRecorder>>,
     side: String,
     device_id: Option<String>,
 ) -> Result<Option<DeviceChange>, String> {
+    crate::commands::require_main_window(&caller)?;
     let side_v = Side::parse(&side).ok_or("Unknown side.")?;
     let live = {
         let guard = meeting.active.lock().map_err(|_| "lock poisoned")?;
         guard.as_ref().map(|c| (c.sides.clone(), c.opener.clone()))
     };
     let Some((sides, opener)) = live else {
-        meeting_set_device(app, side, device_id).await?;
+        meeting_set_device(caller, app, side, device_id).await?;
         return Ok(None);
     };
     let id = device_id.clone();
@@ -3348,10 +3354,12 @@ pub async fn meeting_switch_device(
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_set_device(
+    caller: tauri::Window,
     app: AppHandle,
     side: String,
     device_id: Option<String>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let side = Side::parse(&side).ok_or("Unknown side.")?;
     let choice = tauri::async_runtime::spawn_blocking(move || {
         crate::meeting_devices::choice_for(side, device_id)
