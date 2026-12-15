@@ -11,7 +11,20 @@ import { safeExternalLink } from "../src/lib/links";
 import { cleanupState } from "../src/components/shell/inUseModel";
 import { showOthersChip } from "../src/components/meetings/model";
 
-const en = JSON.parse(readFileSync(join(import.meta.dir, "..", "src", "i18n", "locales", "en", "translation.json"), "utf8"));
+const en = JSON.parse(
+  readFileSync(
+    join(
+      import.meta.dir,
+      "..",
+      "src",
+      "i18n",
+      "locales",
+      "en",
+      "translation.json",
+    ),
+    "utf8",
+  ),
+);
 const i18n = i18next.createInstance();
 await i18n.init({ lng: "en", resources: { en: { translation: en } } });
 const say = (warnings: number) => {
@@ -27,7 +40,17 @@ describe("health summary", () => {
     expect(say(2)).not.toContain("Ready to go");
   });
   test("the Today card uses the shared summary", () => {
-    const src = readFileSync(join(import.meta.dir, "..", "src", "components", "today", "HealthPanel.tsx"), "utf8");
+    const src = readFileSync(
+      join(
+        import.meta.dir,
+        "..",
+        "src",
+        "components",
+        "today",
+        "HealthPanel.tsx",
+      ),
+      "utf8",
+    );
     expect(src).toContain("readySummary(");
     expect(src).not.toContain("to look at`");
   });
@@ -39,33 +62,64 @@ describe("health summary", () => {
 });
 
 describe("clean-up with no prompt", () => {
-  const ollama = { id: "ollama", label: "Ollama", base_url: "http://127.0.0.1:11434/v1", is_local_provider: true };
-  const base = { enabled: true, provider: ollama, model: "gemma4:12b", promptName: null, routingOn: false, ollamaUp: true };
+  const ollama = {
+    id: "ollama",
+    label: "Ollama",
+    base_url: "http://127.0.0.1:11434/v1",
+    is_local_provider: true,
+  };
+  const base = {
+    enabled: true,
+    provider: ollama,
+    model: "gemma4:12b",
+    promptName: null,
+    routingOn: false,
+    ollamaUp: true,
+  };
   test("warns and offers to choose a prompt", () => {
-    expect(cleanupState(base)).toMatchObject({ level: "warn", action: "choose_prompt", detail: "No prompt chosen" });
+    expect(cleanupState(base)).toMatchObject({
+      level: "warn",
+      action: "choose_prompt",
+      detail: "No prompt chosen",
+    });
     expect(en.inUse.choosePrompt).toBe("Choose a prompt");
   });
   test("a chosen prompt is fine; clean-up off never asks", () => {
-    expect(cleanupState({ ...base, promptName: "Clean transcript" }).action).toBeUndefined();
+    expect(
+      cleanupState({ ...base, promptName: "Clean transcript" }).action,
+    ).toBeUndefined();
     expect(cleanupState({ ...base, enabled: false }).action).toBeUndefined();
   });
 });
 
 describe("Others chip", () => {
   test("hidden once callers have names", () => {
-    expect(showOthersChip({ mode: "call", callersFound: 2, callerNames: ["Aroha", ""] })).toBe(false);
+    expect(
+      showOthersChip({
+        mode: "call",
+        callersFound: 2,
+        callerNames: ["Aroha", ""],
+      }),
+    ).toBe(false);
   });
   test("shown while callers are unnamed or not split", () => {
-    expect(showOthersChip({ mode: "call", callersFound: 2, callerNames: ["", " "] })).toBe(true);
-    expect(showOthersChip({ mode: "call", callersFound: 1, callerNames: ["Aroha"] })).toBe(true);
+    expect(
+      showOthersChip({ mode: "call", callersFound: 2, callerNames: ["", " "] }),
+    ).toBe(true);
+    expect(
+      showOthersChip({ mode: "call", callersFound: 1, callerNames: ["Aroha"] }),
+    ).toBe(true);
     expect(showOthersChip({ mode: "call" })).toBe(true);
   });
-  test("never in the room", () => expect(showOthersChip({ mode: "room" })).toBe(false));
+  test("never in the room", () =>
+    expect(showOthersChip({ mode: "room" })).toBe(false));
 });
 
 describe("links in AI notes", () => {
   test("https links open", () => {
-    expect(safeExternalLink("https://www.govt.nz/x?y=1")).toBe("https://www.govt.nz/x?y=1");
+    expect(safeExternalLink("https://www.govt.nz/x?y=1")).toBe(
+      "https://www.govt.nz/x?y=1",
+    );
   });
   test("anything else is not clickable", () => {
     for (const bad of [
@@ -83,7 +137,17 @@ describe("links in AI notes", () => {
     }
   });
   test("the renderer opens links through the opener plugin", () => {
-    const src = readFileSync(join(import.meta.dir, "..", "src", "components", "ui", "MarkdownInner.tsx"), "utf8");
+    const src = readFileSync(
+      join(
+        import.meta.dir,
+        "..",
+        "src",
+        "components",
+        "ui",
+        "MarkdownInner.tsx",
+      ),
+      "utf8",
+    );
     expect(src).toContain("safeExternalLink(href)");
     expect(src).toContain("openUrl(url)");
     expect(src).toContain("e.preventDefault()");

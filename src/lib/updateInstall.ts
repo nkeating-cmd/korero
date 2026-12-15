@@ -10,6 +10,9 @@ export function isInstallBusy(error: unknown): boolean {
 }
 
 /** The Install button can't be used while a meeting is being recorded. */
-export function installDisabled(recording: boolean, installing: boolean): boolean {
+export function installDisabled(
+  recording: boolean,
+  installing: boolean,
+): boolean {
   return recording || installing;
 }

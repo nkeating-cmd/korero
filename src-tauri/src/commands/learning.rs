@@ -100,7 +100,11 @@ pub fn accept_learned_suggestion(
 /// applied; the list is kept so switching back on restores it.
 #[tauri::command]
 #[specta::specta]
-pub fn change_learning_enabled_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_learning_enabled_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.learning_enabled = enabled;

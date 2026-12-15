@@ -89,7 +89,11 @@ pub fn install_panic_hook() {
 /// Toggle crash-report saving and persist the choice.
 #[tauri::command]
 #[specta::specta]
-pub fn set_save_crash_reports(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn set_save_crash_reports(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     SAVE_CRASH_REPORTS.store(enabled, Ordering::Relaxed);
     let mut settings = crate::settings::get_settings(&app);

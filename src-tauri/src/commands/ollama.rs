@@ -718,9 +718,15 @@ mod korero_158_missing_model_tests {
                 let head = String::from_utf8_lossy(&got).to_string();
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
                 let (status, body) = if path == "/api/tags" {
-                    ("200 OK", r#"{"models":[{"name":"qwen3.5:4b","size":3000000000}]}"#)
+                    (
+                        "200 OK",
+                        r#"{"models":[{"name":"qwen3.5:4b","size":3000000000}]}"#,
+                    )
                 } else if path == "/api/chat" {
-                    ("404 Not Found", r#"{"error":"model 'gemma4:12b' not found"}"#)
+                    (
+                        "404 Not Found",
+                        r#"{"error":"model 'gemma4:12b' not found"}"#,
+                    )
                 } else {
                     ("404 Not Found", r#"{"error":"not found"}"#)
                 };
@@ -746,7 +752,10 @@ mod korero_158_missing_model_tests {
     #[test]
     fn a_model_list_that_isnt_one_is_unknown() {
         assert_eq!(find_in_tags(&serde_json::json!({"error": "x"}), "m"), None);
-        assert_eq!(find_in_tags(&serde_json::json!({"models": []}), "m"), Some(None));
+        assert_eq!(
+            find_in_tags(&serde_json::json!({"models": []}), "m"),
+            Some(None)
+        );
     }
 
     #[test]

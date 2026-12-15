@@ -519,7 +519,10 @@ mod tests {
         let second = body.rfind(guard).unwrap();
         let install = body.find(".install(").expect("install step");
         assert!(first < download, "busy check must come before the download");
-        assert!(download < second && second < install, "busy check must follow the download");
+        assert!(
+            download < second && second < install,
+            "busy check must follow the download"
+        );
         assert!(!body.contains("download_and_install"));
     }
 

@@ -199,7 +199,9 @@ mod tests {
         assert!(include_str!("lib.rs").contains("asset_scope::allow_at_startup("));
         assert!(include_str!("settings.rs").contains("asset_scope::allow_recording_dir("));
         let meeting = include_str!("meeting.rs");
-        let start = meeting.find("pub async fn meeting_transcribe_file").unwrap();
+        let start = meeting
+            .find("pub async fn meeting_transcribe_file")
+            .unwrap();
         let body = &meeting[start..start + meeting[start..].find("\n}").unwrap()];
         assert!(body.contains("asset_scope::remember_import("), "{body}");
     }

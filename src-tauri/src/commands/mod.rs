@@ -323,27 +323,41 @@ mod main_window_guard_tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = BTreeMap::new();
         sources(&src, &mut files);
-        let lib = std::fs::read_to_string(src.join("lib.rs")).unwrap().replace("\r\n", "\n");
+        let lib = std::fs::read_to_string(src.join("lib.rs"))
+            .unwrap()
+            .replace("\r\n", "\n");
         let names = registered(&lib);
         assert!(names.len() > 150, "parsed only {} commands", names.len());
         let mut unguarded = Vec::new();
         for name in &names {
-            let body = command_body(&files, name).unwrap_or_else(|| panic!("no #[tauri::command] fn {name}"));
+            let body = command_body(&files, name)
+                .unwrap_or_else(|| panic!("no #[tauri::command] fn {name}"));
             let guarded = body.contains("require_main_window(&");
             let allowed = ANY_WINDOW_COMMANDS.contains(&name.as_str());
             if !guarded && !allowed {
                 unguarded.push(name.clone());
             }
         }
-        assert!(unguarded.is_empty(), "commands with no main-window check and not allow-listed: {unguarded:?}");
+        assert!(
+            unguarded.is_empty(),
+            "commands with no main-window check and not allow-listed: {unguarded:?}"
+        );
         for a in ANY_WINDOW_COMMANDS {
-            assert!(names.iter().any(|n| n == a), "allow-list names a command that isn't registered: {a}");
+            assert!(
+                names.iter().any(|n| n == a),
+                "allow-list names a command that isn't registered: {a}"
+            );
         }
     }
 
     #[test]
     fn the_overlay_commands_stay_callable() {
-        for c in ["cancel_operation", "finish_active_recording", "get_app_settings", "show_main_window_command"] {
+        for c in [
+            "cancel_operation",
+            "finish_active_recording",
+            "get_app_settings",
+            "show_main_window_command",
+        ] {
             assert!(ANY_WINDOW_COMMANDS.contains(&c), "{c}");
         }
     }

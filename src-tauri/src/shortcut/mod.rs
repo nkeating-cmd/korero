@@ -205,7 +205,11 @@ pub fn change_binding(
 
 #[tauri::command]
 #[specta::specta]
-pub fn reset_binding(caller: tauri::Window, app: AppHandle, id: String) -> Result<BindingResponse, String> {
+pub fn reset_binding(
+    caller: tauri::Window,
+    app: AppHandle,
+    id: String,
+) -> Result<BindingResponse, String> {
     crate::commands::require_main_window(&caller)?;
     let binding = settings::get_stored_binding(&app, &id);
     change_binding(caller, app, id, binding.default_binding)
@@ -480,7 +484,11 @@ fn initialize_handy_keys_with_rollback(app: &AppHandle) -> Result<bool, String> 
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_ptt_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_ptt_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.push_to_talk = enabled;
@@ -490,7 +498,11 @@ pub fn change_ptt_setting(caller: tauri::Window, app: AppHandle, enabled: bool) 
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_audio_feedback_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_audio_feedback_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.audio_feedback = enabled;
@@ -500,7 +512,11 @@ pub fn change_audio_feedback_setting(caller: tauri::Window, app: AppHandle, enab
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_audio_feedback_volume_setting(caller: tauri::Window, app: AppHandle, volume: f32) -> Result<(), String> {
+pub fn change_audio_feedback_volume_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    volume: f32,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.audio_feedback_volume = volume;
@@ -510,7 +526,11 @@ pub fn change_audio_feedback_volume_setting(caller: tauri::Window, app: AppHandl
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_sound_theme_setting(caller: tauri::Window, app: AppHandle, theme: String) -> Result<(), String> {
+pub fn change_sound_theme_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    theme: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     let parsed = match theme.as_str() {
@@ -529,7 +549,11 @@ pub fn change_sound_theme_setting(caller: tauri::Window, app: AppHandle, theme: 
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_translate_to_english_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_translate_to_english_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.translate_to_english = enabled;
@@ -539,7 +563,11 @@ pub fn change_translate_to_english_setting(caller: tauri::Window, app: AppHandle
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_selected_language_setting(caller: tauri::Window, app: AppHandle, language: String) -> Result<(), String> {
+pub fn change_selected_language_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    language: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.selected_language = language;
@@ -549,7 +577,11 @@ pub fn change_selected_language_setting(caller: tauri::Window, app: AppHandle, l
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_overlay_position_setting(caller: tauri::Window, app: AppHandle, position: String) -> Result<(), String> {
+pub fn change_overlay_position_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    position: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     let parsed = match position.as_str() {
@@ -572,7 +604,11 @@ pub fn change_overlay_position_setting(caller: tauri::Window, app: AppHandle, po
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_debug_mode_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_debug_mode_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.debug_mode = enabled;
@@ -592,7 +628,11 @@ pub fn change_debug_mode_setting(caller: tauri::Window, app: AppHandle, enabled:
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_start_hidden_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_start_hidden_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.start_hidden = enabled;
@@ -612,7 +652,11 @@ pub fn change_start_hidden_setting(caller: tauri::Window, app: AppHandle, enable
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_autostart_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_autostart_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.autostart_enabled = enabled;
@@ -640,7 +684,11 @@ pub fn change_autostart_setting(caller: tauri::Window, app: AppHandle, enabled: 
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_update_checks_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_update_checks_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.update_checks_enabled = enabled;
@@ -659,7 +707,11 @@ pub fn change_update_checks_setting(caller: tauri::Window, app: AppHandle, enabl
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_custom_words(caller: tauri::Window, app: AppHandle, words: Vec<String>) -> Result<(), String> {
+pub fn update_custom_words(
+    caller: tauri::Window,
+    app: AppHandle,
+    words: Vec<String>,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.custom_words = words;
@@ -683,7 +735,11 @@ pub fn change_word_correction_threshold_setting(
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_extra_recording_buffer_setting(caller: tauri::Window, app: AppHandle, ms: u64) -> Result<(), String> {
+pub fn change_extra_recording_buffer_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    ms: u64,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.extra_recording_buffer_ms = ms;
@@ -693,7 +749,11 @@ pub fn change_extra_recording_buffer_setting(caller: tauri::Window, app: AppHand
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_paste_delay_ms_setting(caller: tauri::Window, app: AppHandle, ms: u64) -> Result<(), String> {
+pub fn change_paste_delay_ms_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    ms: u64,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.paste_delay_ms = ms;
@@ -703,7 +763,11 @@ pub fn change_paste_delay_ms_setting(caller: tauri::Window, app: AppHandle, ms: 
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_paste_method_setting(caller: tauri::Window, app: AppHandle, method: String) -> Result<(), String> {
+pub fn change_paste_method_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    method: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     let parsed = match method.as_str() {
@@ -739,7 +803,11 @@ pub fn get_available_typing_tools() -> Vec<String> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_typing_tool_setting(caller: tauri::Window, app: AppHandle, tool: String) -> Result<(), String> {
+pub fn change_typing_tool_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    tool: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     let parsed = match tool.as_str() {
@@ -783,7 +851,11 @@ pub fn change_external_script_path_setting(
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_clipboard_handling_setting(caller: tauri::Window, app: AppHandle, handling: String) -> Result<(), String> {
+pub fn change_clipboard_handling_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    handling: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     let parsed = match handling.as_str() {
@@ -804,7 +876,11 @@ pub fn change_clipboard_handling_setting(caller: tauri::Window, app: AppHandle, 
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_auto_submit_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_auto_submit_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.auto_submit = enabled;
@@ -814,7 +890,11 @@ pub fn change_auto_submit_setting(caller: tauri::Window, app: AppHandle, enabled
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_auto_submit_key_setting(caller: tauri::Window, app: AppHandle, key: String) -> Result<(), String> {
+pub fn change_auto_submit_key_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    key: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     let parsed = match key.as_str() {
@@ -833,7 +913,11 @@ pub fn change_auto_submit_key_setting(caller: tauri::Window, app: AppHandle, key
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_post_process_enabled_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_post_process_enabled_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.post_process_enabled = enabled;
@@ -882,7 +966,11 @@ pub fn write_settings_syncing_post_process(
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_experimental_enabled_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_experimental_enabled_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.experimental_enabled = enabled;
@@ -970,7 +1058,11 @@ pub fn change_post_process_model_setting(
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_post_process_provider(caller: tauri::Window, app: AppHandle, provider_id: String) -> Result<(), String> {
+pub fn set_post_process_provider(
+    caller: tauri::Window,
+    app: AppHandle,
+    provider_id: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     validate_provider_exists(&settings, &provider_id)?;
@@ -1034,7 +1126,11 @@ pub fn update_post_process_prompt(
 
 #[tauri::command]
 #[specta::specta]
-pub fn delete_post_process_prompt(caller: tauri::Window, app: AppHandle, id: String) -> Result<(), String> {
+pub fn delete_post_process_prompt(
+    caller: tauri::Window,
+    app: AppHandle,
+    id: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
 
@@ -1120,7 +1216,11 @@ pub async fn fetch_post_process_models(
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_post_process_selected_prompt(caller: tauri::Window, app: AppHandle, id: String) -> Result<(), String> {
+pub fn set_post_process_selected_prompt(
+    caller: tauri::Window,
+    app: AppHandle,
+    id: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
 
@@ -1136,7 +1236,11 @@ pub fn set_post_process_selected_prompt(caller: tauri::Window, app: AppHandle, i
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_mute_while_recording_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_mute_while_recording_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.mute_while_recording = enabled;
@@ -1146,7 +1250,11 @@ pub fn change_mute_while_recording_setting(caller: tauri::Window, app: AppHandle
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_denoise_enabled_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_denoise_enabled_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.denoise_enabled = enabled;
@@ -1156,7 +1264,11 @@ pub fn change_denoise_enabled_setting(caller: tauri::Window, app: AppHandle, ena
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_append_trailing_space_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_append_trailing_space_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.append_trailing_space = enabled;
@@ -1191,7 +1303,11 @@ pub fn update_known_addresses(
 /// Kōrero 1.50: the "Write numbers as figures" switch.
 #[tauri::command]
 #[specta::specta]
-pub fn change_written_forms_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_written_forms_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.written_forms_enabled = enabled;
@@ -1201,7 +1317,11 @@ pub fn change_written_forms_setting(caller: tauri::Window, app: AppHandle, enabl
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_lazy_stream_close_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_lazy_stream_close_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.lazy_stream_close = enabled;
@@ -1211,7 +1331,11 @@ pub fn change_lazy_stream_close_setting(caller: tauri::Window, app: AppHandle, e
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_app_language_setting(caller: tauri::Window, app: AppHandle, language: String) -> Result<(), String> {
+pub fn change_app_language_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    language: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.app_language = language.clone();
@@ -1225,7 +1349,11 @@ pub fn change_app_language_setting(caller: tauri::Window, app: AppHandle, langua
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_show_tray_icon_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_show_tray_icon_setting(
+    caller: tauri::Window,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = settings::get_settings(&app);
     settings.show_tray_icon = enabled;
@@ -1281,7 +1409,11 @@ pub fn change_ort_accelerator_setting(
 
 #[tauri::command]
 #[specta::specta]
-pub fn change_whisper_gpu_device(caller: tauri::Window, app: AppHandle, device: i32) -> Result<(), String> {
+pub fn change_whisper_gpu_device(
+    caller: tauri::Window,
+    app: AppHandle,
+    device: i32,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut s = settings::get_settings(&app);
     s.whisper_gpu_device = device;

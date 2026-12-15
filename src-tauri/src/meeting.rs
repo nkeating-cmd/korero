@@ -1221,7 +1221,11 @@ pub fn cleanup_old_recordings(app: &AppHandle) {
 /// anything that isn't a .wav inside the meetings folder.
 #[tauri::command]
 #[specta::specta]
-pub async fn meeting_delete_recording(caller: tauri::Window, app: AppHandle, path: String) -> Result<(), String> {
+pub async fn meeting_delete_recording(
+    caller: tauri::Window,
+    app: AppHandle,
+    path: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let canon = PathBuf::from(&path)
         .canonicalize()
@@ -1245,7 +1249,11 @@ pub async fn meeting_delete_recording(caller: tauri::Window, app: AppHandle, pat
 /// same bounded-memory windowing pipeline.
 #[tauri::command]
 #[specta::specta]
-pub async fn meeting_transcribe_file(caller: tauri::Window, app: AppHandle, path: String) -> Result<String, String> {
+pub async fn meeting_transcribe_file(
+    caller: tauri::Window,
+    app: AppHandle,
+    path: String,
+) -> Result<String, String> {
     crate::commands::require_main_window(&caller)?;
     // Kōrero 1.55: no auto-update restart while this runs.
     let _busy = crate::update_check::BusyGuard::new();
@@ -3148,7 +3156,11 @@ fn write_meetings_store_durably(dir: &std::path::Path, json: &str) -> std::io::R
 /// for why "atomic rename" alone was not enough.
 #[tauri::command]
 #[specta::specta]
-pub async fn meetings_store_save(caller: tauri::Window, app: AppHandle, json: String) -> Result<(), String> {
+pub async fn meetings_store_save(
+    caller: tauri::Window,
+    app: AppHandle,
+    json: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     // v1.24.0 (paths): pinned to the default folder — see meetings_store_load.
     let dir = default_meetings_dir(&app)?;

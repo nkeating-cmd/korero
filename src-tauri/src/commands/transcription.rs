@@ -12,7 +12,11 @@ pub struct ModelLoadStatus {
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_model_unload_timeout(caller: tauri::Window, app: AppHandle, timeout: ModelUnloadTimeout) {
+pub fn set_model_unload_timeout(
+    caller: tauri::Window,
+    app: AppHandle,
+    timeout: ModelUnloadTimeout,
+) {
     if crate::commands::require_main_window(&caller).is_err() {
         return;
     }

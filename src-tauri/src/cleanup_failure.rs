@@ -181,12 +181,16 @@ mod tests {
     /// sentence, which still sorts as ModelMissing.
     #[test]
     fn a_missing_ollama_model_is_said_plainly() {
-        assert!(super::is_missing_model_error("model 'gemma4:12b' not found"));
+        assert!(super::is_missing_model_error(
+            "model 'gemma4:12b' not found"
+        ));
         assert!(super::is_missing_model_error(
             "model \"gemma4:12b\" not found, try pulling it first"
         ));
         assert!(!super::is_missing_model_error("not found"));
-        assert!(!super::is_missing_model_error("llama runner process has terminated"));
+        assert!(!super::is_missing_model_error(
+            "llama runner process has terminated"
+        ));
         let msg = super::model_missing_message("gemma4:12b");
         assert_eq!(msg, "gemma4:12b isn't downloaded in Ollama");
         assert_eq!(R::classify(&msg), R::ModelMissing);

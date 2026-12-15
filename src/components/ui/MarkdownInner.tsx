@@ -37,7 +37,11 @@ const components: Components = {
 };
 
 const MarkdownInner: React.FC<{ children: string }> = ({ children }) => (
-  <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={["img"]} components={components}>
+  <ReactMarkdown
+    remarkPlugins={[remarkGfm]}
+    disallowedElements={["img"]}
+    components={components}
+  >
     {children}
   </ReactMarkdown>
 );

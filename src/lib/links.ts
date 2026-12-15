@@ -2,7 +2,9 @@
 // are clickable, and they open in the default browser, never in Kōrero.
 
 /** The URL to open for `href`, or null when it must not be clickable. */
-export function safeExternalLink(href: string | null | undefined): string | null {
+export function safeExternalLink(
+  href: string | null | undefined,
+): string | null {
   if (!href) return null;
   const trimmed = href.trim();
   if (trimmed.includes("\\")) return null;
@@ -12,6 +14,12 @@ export function safeExternalLink(href: string | null | undefined): string | null
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || !url.hostname || url.username || url.password) return null;
+  if (
+    url.protocol !== "https:" ||
+    !url.hostname ||
+    url.username ||
+    url.password
+  )
+    return null;
   return url.href;
 }

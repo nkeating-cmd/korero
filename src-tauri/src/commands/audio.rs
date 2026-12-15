@@ -152,7 +152,11 @@ pub fn open_microphone_privacy_settings(caller: tauri::Window) -> Result<(), Str
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_microphone_mode(caller: tauri::Window, app: AppHandle, always_on: bool) -> Result<(), String> {
+pub fn update_microphone_mode(
+    caller: tauri::Window,
+    app: AppHandle,
+    always_on: bool,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     // Update settings
     let mut settings = get_settings(&app);
@@ -204,7 +208,11 @@ pub fn get_available_microphones() -> Result<Vec<AudioDevice>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_selected_microphone(caller: tauri::Window, app: AppHandle, device_name: String) -> Result<(), String> {
+pub fn set_selected_microphone(
+    caller: tauri::Window,
+    app: AppHandle,
+    device_name: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.selected_microphone = if device_name == "default" {
@@ -254,7 +262,11 @@ pub fn get_available_output_devices() -> Result<Vec<AudioDevice>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_selected_output_device(caller: tauri::Window, app: AppHandle, device_name: String) -> Result<(), String> {
+pub fn set_selected_output_device(
+    caller: tauri::Window,
+    app: AppHandle,
+    device_name: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.selected_output_device = if device_name == "default" {
@@ -294,7 +306,11 @@ pub async fn play_test_sound(caller: tauri::Window, app: AppHandle, sound_type: 
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_clamshell_microphone(caller: tauri::Window, app: AppHandle, device_name: String) -> Result<(), String> {
+pub fn set_clamshell_microphone(
+    caller: tauri::Window,
+    app: AppHandle,
+    device_name: String,
+) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.clamshell_microphone = if device_name == "default" {
