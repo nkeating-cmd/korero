@@ -90,8 +90,16 @@
         "description": "متعدد اللغات ودقيق. 25 لغة أوروبية. يدعم الترجمة."
       },
       "cohere-int8": {
-        "name": "Cohere",
+        "name": "Cohere Transcribe 1 (March 2026)",
         "description": "نموذج كبير وأبطأ، لكنه دقيق جداً ومتعدد اللغات."
+      },
+      "cohere-transcribe-2-int8": {
+        "name": "Cohere Transcribe 2 (Dec 2026)",
+        "description": "أحدث نماذج Cohere وأدقها. 14 لغة. كبير الحجم؛ يعمل على المعالج."
+      },
+      "cohere-transcribe-2-nano-int8": {
+        "name": "Cohere Transcribe 2 Nano (Dec 2026)",
+        "description": "نسخة صغيرة من Transcribe 2. 14 لغة. دقيق، وهو أسرع نموذج هنا."
       }
     },
     "errors": {

@@ -5,7 +5,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { FileAudio, X, Wand2, RotateCcw, Loader2, Plus, RefreshCw, Trash2, FolderOpen } from "lucide-react";
 import { Dropdown } from "../ui/Dropdown";
 import type { MeetingsController } from "../settings/meetings/useMeetingsController";
-import { baseName } from "./model";
+import { baseName, fmtBytes } from "./model";
 
 /** Kōrero 1.42: turning an audio file into a meeting. */
 export const ImportPanel: React.FC<{ c: MeetingsController }> = ({ c }) => {
@@ -159,6 +159,32 @@ export const RecordingsPanel: React.FC<{ c: MeetingsController }> = ({ c }) => (
             </div>
           ))}
         </div>
+      )}
+    </section>
+
+    <section aria-labelledby="kx-usage" className="kx-card p-4 mt-5 flex flex-col gap-2">
+      <h2 id="kx-usage" className="kx-heading">
+        Space used{c.storage ? `: ${fmtBytes(c.storage.totalBytes)}` : ""}
+      </h2>
+      {c.storage === null ? (
+        <p className="kx-meta">Measuring…</p>
+      ) : (
+        <>
+          <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1 text-[13.5px]">
+            <dt>Meetings (transcripts, notes and saved copies)</dt>
+            <dd className="kx-mono text-right">{fmtBytes(c.storage.libraryBytes)}</dd>
+            <dt>Meeting audio</dt>
+            <dd className="kx-mono text-right">{fmtBytes(c.storage.meetingAudioBytes)}</dd>
+            <dt>Dictation audio</dt>
+            <dd className="kx-mono text-right">{fmtBytes(c.storage.dictationAudioBytes)}</dd>
+            <dt>Speech and voice models</dt>
+            <dd className="kx-mono text-right">{fmtBytes(c.storage.modelsBytes)}</dd>
+          </dl>
+          <p className="kx-meta">
+            This is space on disk, not memory in use. A local AI model in Ollama keeps its own
+            files and isn't counted here.
+          </p>
+        </>
       )}
     </section>
 

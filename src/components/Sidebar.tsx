@@ -11,6 +11,7 @@ import {
   Boxes,
   Wand2,
   SlidersHorizontal,
+  Palette,
   FlaskConical,
   LifeBuoy,
   PanelLeftClose,
@@ -29,6 +30,7 @@ import { NotesSettings } from "./settings/notes/NotesSettings";
 import { MeetingsSettings } from "./settings/meetings/MeetingsSettings";
 import { AudioBriefSettings } from "./settings/audiobrief/AudioBriefSettings";
 import { TodayPage } from "./today/TodayPage";
+import { AppearanceSettings } from "./settings/appearance/AppearanceSettings";
 import { HelpAndAbout } from "./settings/help/HelpAndAbout";
 import { InUsePanel } from "./shell/InUsePanel";
 import { useSettings } from "../hooks/useSettings";
@@ -60,6 +62,7 @@ export const SECTIONS_CONFIG: Record<Section, SectionConfig> = {
   general: { labelKey: "sidebar.general", label: "Dictation & sound", icon: AudioLines, component: GeneralSettings, enabled: () => true },
   models: { labelKey: "sidebar.models", label: "Speech models", icon: Boxes, component: ModelsSettings, enabled: () => true },
   postprocessing: { labelKey: "sidebar.postProcessing", label: "AI clean-up & notes", icon: Wand2, component: PostProcessingSettings, enabled: () => true },
+  appearance: { labelKey: "sidebar.appearance", label: "Appearance", icon: Palette, component: AppearanceSettings, enabled: () => true },
   advanced: { labelKey: "sidebar.advanced", label: "Advanced", icon: SlidersHorizontal, component: AdvancedSettings, enabled: () => true },
   debug: { labelKey: "sidebar.debug", label: "Debug", icon: FlaskConical, component: DebugSettings, enabled: (s) => s?.debug_mode ?? false },
   help: { labelKey: "sidebar.help", label: "Help & about", icon: LifeBuoy, component: HelpAndAbout, enabled: () => true },
@@ -69,7 +72,7 @@ const GROUPS: { title: string | null; items: Section[] }[] = [
   { title: null, items: ["home"] },
   { title: "Capture", items: ["notes", "meetings", "audiobrief"] },
   { title: "Library", items: ["history"] },
-  { title: "Set up", items: ["general", "models", "postprocessing", "advanced", "debug"] },
+  { title: "Set up", items: ["general", "models", "postprocessing", "appearance", "advanced", "debug"] },
 ];
 
 /** Window width, for the narrow-window auto-collapse. */

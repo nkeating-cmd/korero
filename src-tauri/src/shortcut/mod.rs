@@ -1050,6 +1050,16 @@ pub async fn fetch_post_process_models(
         ));
     }
 
+    // Kōrero 1.57 (security scan, 11 Dec 2026): Kōrero's own runtime gets the
+    // same check as a clean-up: its own process is started if needed and the
+    // list comes from the address that returns, never from whatever holds the
+    // port. That runtime needs no key, so none is sent.
+    if crate::local_runtime::could_be_ours(&provider.base_url) {
+        let mut ours = provider.clone();
+        ours.base_url = crate::local_runtime::ensure_ours_running(&provider.base_url).await?;
+        return crate::llm_client::fetch_models(&ours, String::new()).await;
+    }
+
     crate::llm_client::fetch_models(provider, api_key).await
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "korero"
-version = "1.55.0"
+version = "1.57.0"
 description = "Kōrero — speech-to-text, NZ English"
 authors = ["Kyt Services Ltd <nic@kyt.nz>", "cjpais (upstream)"]
 edition = "2021"
@@ -60,14 +60,20 @@ tauri-plugin-updater = { version = "2.12", default-features = false, features = 
 # active window title. 0.59 line already in the lock via the Tauri stack.
 # Kōrero 1.55: GetLastInputInfo + GetTickCount so the auto-updater only
 # restarts Kōrero while nobody is using the computer.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Registry"] }
-rusqlite_migration = "2.3"
+# Kōrero 1.57: GetExtendedTcpTable, so the local AI runtime's port is checked
+# to belong to the process Kōrero started.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_NetworkManagement_IpHelper", "Win32_System_RemoteDesktop", "Win32_Security", "Win32_Security_Authorization"] }
+# Kōrero 1.56: rusqlite 0.41 and rusqlite_migration 2.7 move the bundled SQLite to
+# libsqlite3-sys 0.39, the first release past RUSTSEC-2026-0459. The two crates move together.
+rusqlite_migration = "2.7"
 tauri-plugin-fs = "2.4.4"
 # Kōrero (v1.11.0): optional RNNoise microphone denoiser. Pure-Rust port of
 # xiph/rnnoise (no C/FFI/cmake) so it adds nothing to the Windows build
 # toolchain. Licence BSD-3-Clause (permissive — fine for the MIT fork; attribute
 # in THIRD_PARTY_NOTICES). Verified API v0.5.2. 48 kHz, 480-sample i16-range frames.
-nnnoiseless = "0.5"
+# default-features off (9 Dec 2026, Dependabot #9): the defaults build the crate's own command-line
+# tool, which pulled clap 3 and the unmaintained atty. Kōrero only uses DenoiseState.
+nnnoiseless = { version = "0.5", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rdev = { git = "https://github.com/rustdesk-org/rdev" }
@@ -128,7 +134,7 @@ strsim = "0.11.0"
 natural = "0.5.0"
 regex = "1"
 chrono = "0.4"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 tar = "0.4.44"
 flate2 = "1.0"
 sha2 = "0.10"
@@ -195,6 +201,11 @@ windows = { version = "0.61.3", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.55"
+# Kōrero 1.57: write a paste's transient clipboard content with the marks that
+# keep it out of Clipboard History. Both are already in the lock (via
+# tauri-plugin-clipboard-manager), so no new code is pulled in.
+arboard = "3.6"
+clipboard-win = "5.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }

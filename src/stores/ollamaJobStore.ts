@@ -207,7 +207,7 @@ export const useOllamaJob = create<OllamaJob>((set, get) => ({
     set({ step: "starting", model, progress: emptyProgress(Date.now()), error: null, note: null, result: null });
     const base = () =>
       useSettingsStore.getState().settings?.post_process_providers?.find((p) => p.id === "ollama")?.base_url ??
-      "http://localhost:11434/v1";
+      "http://127.0.0.1:11434/v1";
     void runChain(model, {
       status: () => commands.ollamaStatus(base()),
       start: async () => ok(await commands.ollamaStart(base())),

@@ -403,7 +403,7 @@ export const CommandPalette: React.FC = () => {
         style={{ boxShadow: "0 8px 24px rgba(0,0,0,.6), 0 24px 56px rgba(0,0,0,.5)" }}
         onKeyDown={onKeyDown}
       >
-        <div className="flex items-center gap-2.5 px-4 border-b border-[#2f2f33]">
+        <div className="flex items-center gap-2.5 px-4 border-b border-[var(--kx-hairline)]">
           <Search size={17} className="kx-ink-2 shrink-0" aria-hidden="true" />
           <label htmlFor="kx-cmd-input" className="kx-sr-only">
             Search meetings, notes, dictations and settings, or run a command
@@ -485,7 +485,7 @@ export const CommandPalette: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex flex-wrap gap-x-5 gap-y-1 px-4 py-2.5 border-t border-[#2f2f33] kx-meta">
+        <div className="flex flex-wrap gap-x-5 gap-y-1 px-4 py-2.5 border-t border-[var(--kx-hairline)] kx-meta">
           <span>
             <span className="kx-mono">↑ ↓</span> move
           </span>

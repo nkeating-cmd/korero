@@ -16,7 +16,10 @@
 //!   Kōrero, so a crash cannot leave it running.
 
 pub mod manifest;
+mod pins;
 mod zip;
+
+pub use pins::{check as check_model_pin, record as record_model_pin};
 
 use futures_util::StreamExt;
 use manifest::{manifest, Entry, RuntimeGroup};
@@ -33,6 +36,7 @@ use tauri::{AppHandle, Emitter};
 
 pub const PREFERRED_PORT: u16 = 11435;
 const PORT_SPAN: u16 = 10;
+const NOT_OURS_ON_PORT: &str = "Another program took the port Kōrero's local AI was starting on, so no text was sent to it. Try again in a moment.";
 const START_WAIT: Duration = Duration::from_secs(20);
 const DOWNLOAD_CONNECT: Duration = Duration::from_secs(15);
 /// A stalled download is given up after this long without a byte.
@@ -824,12 +828,74 @@ fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
+/// A loopback port Windows says is free right now. Taking it in the moment
+/// before Ollama binds it gains nothing: the start then fails the owner
+/// check (`listener_is_child`).
+fn any_free_port() -> Option<u16> {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .ok()?
+        .local_addr()
+        .ok()
+        .map(|a| a.port())
+}
+
 fn child_alive() -> bool {
     let mut g = CHILD.lock().unwrap_or_else(|p| p.into_inner());
     match g.as_mut() {
         Some(r) => matches!(r.child.try_wait(), Ok(None)),
         None => false,
     }
+}
+
+fn child_pid() -> Option<u32> {
+    CHILD
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .map(|r| r.child.id())
+}
+
+/// Kōrero 1.57 (security scan, 11 Dec 2026): the answer on the port is
+/// Kōrero's own runtime only if the process listening there is the child it
+/// started. A 2xx on /api/tags proved only that *something* answered, and a
+/// program that took the port between the free-port test and Ollama's own
+/// bind would have been sent the clean-up text.
+///
+/// On Windows this reads the owner of the listening socket from the TCP
+/// table. If the table can't be read, it says so in the log and allows the
+/// start rather than break clean-up; a different owner is always refused.
+/// Other systems keep the earlier behaviour.
+fn listener_is_child(port: u16) -> bool {
+    #[cfg(windows)]
+    {
+        match (listener_pid(port), child_pid()) {
+            (Some(listener), Some(child)) => {
+                if listener != child {
+                    log::warn!(
+                        "local AI runtime: port {port} is held by pid {listener}, not Kōrero's runtime (pid {child})"
+                    );
+                }
+                listener == child
+            }
+            (None, Some(_)) => {
+                log::warn!("local AI runtime: couldn't read who listens on port {port}; trusting the start");
+                true
+            }
+            (_, None) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = port;
+        child_pid().is_some()
+    }
+}
+
+/// The process listening on 127.0.0.1:`port` (or every address), from
+/// Windows' IPv4 TCP table (shared with the loopback guard).
+#[cfg(windows)]
+fn listener_pid(port: u16) -> Option<u32> {
+    crate::loopback_guard::win::listener_pid_v4(port).flatten()
 }
 
 /// The folder the running runtime was started from.
@@ -996,18 +1062,28 @@ async fn start_locked() -> Result<u16, String> {
     // Check our own process first: something else answering on the port is
     // never taken for Kōrero's runtime (review M4).
     if child_alive() {
-        if running_dir().as_ref() == Some(&dir) && reachable(port).await {
+        if running_dir().as_ref() == Some(&dir) && reachable(port).await && listener_is_child(port)
+        {
             return Ok(port);
         }
         stop(); // not answering, or an older version now replaced: start again
     }
     if INSTALLING.load(Ordering::SeqCst) {
-        return Err("Kōrero's local AI is still downloading. Clean-up works again when it finishes.".into());
+        return Err(
+            "Kōrero's local AI is still downloading. Clean-up works again when it finishes.".into(),
+        );
     }
     if !port_free(port) {
-        port = (PREFERRED_PORT..PREFERRED_PORT + PORT_SPAN)
-            .find(|p| port_free(*p))
-            .ok_or("Every port Kōrero's local AI can use (11435 to 11444) is taken by another program.")?;
+        // Kōrero 1.57 (security scan): when every preferred port is taken,
+        // let Windows pick a free one rather than fail, so a program holding
+        // 11435 to 11444 can't keep clean-up from starting. The port is
+        // saved and clean-up follows it, as for a move within the range.
+        port = match (PREFERRED_PORT..PREFERRED_PORT + PORT_SPAN).find(|p| port_free(*p)) {
+            Some(p) => p,
+            None => any_free_port().ok_or(
+                "Kōrero's local AI couldn't find a free port on this computer.",
+            )?,
+        };
     }
     spawn(&root, &dir, port)?;
     let started = Instant::now();
@@ -1016,6 +1092,13 @@ async fn start_locked() -> Result<u16, String> {
             return Err("Kōrero's local AI stopped as soon as it started. Its log is ollama-runtime.log in Kōrero's logs folder.".into());
         }
         if reachable(port).await {
+            // Something answered: it counts only if it is the child (scan,
+            // 11 Dec 2026). Another program on the port means the child's
+            // bind failed, so nothing of ours is serving.
+            if !listener_is_child(port) {
+                stop();
+                return Err(NOT_OURS_ON_PORT.into());
+            }
             if state.port != Some(port) {
                 state.port = Some(port);
                 write_json(&state_path(&root), &state)?;
@@ -1544,6 +1627,18 @@ mod runtime_tests {
     use super::zip::zip_tests::{crc32, tiny_zip};
     use super::*;
     use std::io::Read;
+
+    /// The TCP table names this test process as the owner of a port it
+    /// listens on, and nobody for a port no one holds.
+    #[cfg(windows)]
+    #[test]
+    fn listener_pid_names_the_process_holding_the_port() {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert_eq!(listener_pid(port), Some(std::process::id()));
+        drop(l);
+        assert_eq!(listener_pid(port), None);
+    }
     use std::net::TcpListener;
     use std::sync::Arc;
 

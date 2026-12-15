@@ -72,6 +72,9 @@ describe("destination (SEC-143-01)", () => {
     expect(isLoopbackUrl("http://[::1]@evil.example/v1")).toBe(false);
     expect(cleanupDestination({ ...ollama, base_url: "http://localhost:11434@evil.example/v1" }).local).toBe(false);
     expect(isLoopbackUrl("https://api.openai.com/v1")).toBe(false);
+    // A backslash ends the host for the HTTP client, so this goes to evil.example.
+    expect(isLoopbackUrl("http://evil.example\\@localhost:8080/v1")).toBe(false);
+    expect(cleanupDestination({ ...ollama, id: "custom", base_url: "http://evil.example\\@localhost:8080/v1" }).local).toBe(false);
   });
 });
 

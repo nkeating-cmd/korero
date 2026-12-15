@@ -90,8 +90,16 @@
         "description": "정확한 다국어 지원. 25개 유럽 언어. 번역 지원."
       },
       "cohere-int8": {
-        "name": "Cohere",
+        "name": "Cohere Transcribe 1 (March 2026)",
         "description": "크고 느리지만 매우 정확한 다국어 모델."
+      },
+      "cohere-transcribe-2-int8": {
+        "name": "Cohere Transcribe 2 (Dec 2026)",
+        "description": "Cohere의 최신이자 가장 정확한 모델. 14개 언어. 용량이 크며 프로세서에서 실행됩니다."
+      },
+      "cohere-transcribe-2-nano-int8": {
+        "name": "Cohere Transcribe 2 Nano (Dec 2026)",
+        "description": "작은 Transcribe 2. 14개 언어. 정확하고 목록에서 가장 빠른 모델입니다."
       }
     },
     "errors": {

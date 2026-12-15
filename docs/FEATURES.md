@@ -4,6 +4,17 @@ The full feature list, grouped by area, with the version each feature arrived in
 
 Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This page lists what Kōrero adds.
 
+## Since the trust release (v1.56–v1.58)
+
+- **Choose and switch meeting devices** (v1.58). Pick the microphone and the call audio for a meeting before you start, or switch either one mid-meeting; the recording stays in time. If the device you chose disappears, Kōrero moves to the Windows default and says so. _Follow default_ follows Windows when its default changes.
+- **"Ollama can't see its models"** (v1.58). When Ollama lists no models at all, usually because an update moved its model folder, Kōrero says so and links to [how to fix it](ollama-model-folder.md), instead of reporting each model as missing. A single missing model offers _Download it_ or _Choose another_.
+- **Install now waits for a meeting** (v1.58). The update button holds off while a meeting is recording, and says why.
+- **Lighter when idle** (v1.57). The neon rim rests after two turns, so the open window uses a fraction of the processor it did; model downloads are checked as they arrive.
+- **Safer with your text** (v1.57). Local AI servers are checked to be running under your own account; pasted text stays out of Windows Clipboard History; recordings are always new files; cancelled downloads stop straight away.
+- **Cohere Transcribe 2 and Transcribe 2 Nano** (v1.56). Two new local speech models on the processor; Nano is the fastest in the list, the full model the most accurate on general English.
+- **Appearance** (v1.56). Light, dark or System; seven backgrounds in light and dark; liquid glass with a Clarity slider; Smooth, Fast or Minimal motion.
+- **Suggest a title on older meetings, and space used** (v1.56). The Meetings footer shows disk used, with a breakdown under Recordings & storage.
+
 ## The trust release (v1.55)
 
 - **Local AI by default.** New installs use Ollama on this computer for notes and clean-up. Existing settings are kept, and a cloud provider still has to be chosen on purpose.

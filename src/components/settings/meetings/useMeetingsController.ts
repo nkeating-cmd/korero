@@ -53,6 +53,7 @@ import {
   visibleSegs,
   type Meeting,
   type RecordingFile,
+  type StorageUsage,
   type TranscriptSeg,
 } from "../../meetings/model";
 import { applyMeetingPatch, isUnnamed, TITLE_INPUT_CHARS } from "../../meetings/titles";
@@ -190,6 +191,8 @@ export const useMeetingsController = () => {
     exportSeedDir: string;
   } | null>(null);
   const [dirBusy, setDirBusy] = useState(false);
+  // 1.56.1: disk used by meetings, recordings and models, for the library footer.
+  const [storage, setStorage] = useState<StorageUsage | null>(null);
   const [search, setSearch] = useState("");
   const [editingListId, setEditingListId] = useState<string | null>(null);
   const [editingLabel, setEditingLabel] = useState<null | "you" | "others">(null);
@@ -351,8 +354,12 @@ export const useMeetingsController = () => {
   // Debounced save, through the bridge's single FIFO queue.
   useEffect(() => {
     if (!storeReady) return;
-    const payload = JSON.stringify(meetings);
+    // Kōrero 1.56: the library is serialised once the edits pause, not on every
+    // change. It is one document holding every transcript (megabytes after a
+    // few months), so serialising it for changes that the timer then discards
+    // was wasted work on the UI thread.
     const t = window.setTimeout(() => {
+      const payload = JSON.stringify(meetings);
       void meetingsBridge.save(payload).then((r) => {
         if (!r.ok) toast.error(`Couldn't save meetings: ${r.error}`);
         else lastSavedRef.current = payload;
@@ -361,7 +368,21 @@ export const useMeetingsController = () => {
     return () => window.clearTimeout(t);
   }, [meetings, storeReady]);
 
+  const loadStorage = async () => {
+    try {
+      const r = await commands.meetingStorageUsage();
+      if (r.status === "ok") setStorage(JSON.parse(r.data) as StorageUsage);
+    } catch {
+      /* non-fatal: the footer just shows no size */
+    }
+  };
+  // Again when a meeting is added or deleted, since that changes what is on disk.
+  useEffect(() => {
+    void loadStorage();
+  }, [meetings.length]);
+
   const loadRecordings = async () => {
+    void loadStorage();
     try {
       const res = await commands.meetingListRecordings();
       setRecordings(res.status === "ok" ? res.data : []);
@@ -617,8 +638,13 @@ export const useMeetingsController = () => {
     m.processed.trim() || notesInput(m, visibleSegs(m)).trim();
   const canSuggestTitle = !!active && isUnnamed(active) && !!titleSource(active);
   const onSuggestTitle = async () => {
-    // Not while an audio brief's script is being written (same model).
-    if (!active || busy || briefStage === "script" || !canSuggestTitle) return;
+    if (!active || !canSuggestTitle) return;
+    // Not while an audio brief's script is being written (same model). 1.56.1: say so,
+    // and let the jobs store explain any other running work, instead of a silent return.
+    if (briefStage === "script") {
+      toast.message("Busy writing the audio brief. Try again when it finishes.");
+      return;
+    }
     await useMeetingJobs.getState().suggestTitle({
       meetingId: active.id,
       title: titleOf(active),
@@ -1371,6 +1397,8 @@ export const useMeetingsController = () => {
     transcribeRecording,
     dirs,
     dirBusy,
+    storage,
+    loadStorage,
     changeRecordingDir,
     resetRecordingDir,
     moveExistingRecordings,

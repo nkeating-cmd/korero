@@ -6,9 +6,10 @@ import App from "./App";
 // Set platform before render so CSS can scope per-platform (e.g. scrollbar styles)
 document.documentElement.dataset.platform = platform();
 
-// Kōrero 1.55: the optional gradient background, before first paint.
-import { applyBackground, readBackground } from "./lib/background";
-applyBackground(readBackground());
+// Kōrero 1.56: the saved look (light or dark, background, glass, neon edges),
+// before first paint, so the window never flashes the wrong theme.
+import { startAppearance } from "./lib/appearance";
+startAppearance();
 
 // Initialize i18n
 import "./i18n";

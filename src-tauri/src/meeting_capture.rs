@@ -515,7 +515,7 @@ impl StreamCapture {
                 bits_per_sample: 16,
                 sample_format: hound::SampleFormat::Int,
             };
-            let mut writer = match hound::WavWriter::create(&worker_path, spec) {
+            let mut writer = match create_wav(&worker_path, spec) {
                 Ok(w) => w,
                 Err(e) => {
                     let msg = format!("Failed to create {}: {e}", worker_path.display());
@@ -798,11 +798,51 @@ where
     )
 }
 
+/// Kōrero 1.57 (security scan, 11 Dec 2026): a recording file is created
+/// new, never opened over something already at its path, and on Windows a
+/// link at that path is not followed. A recording folder others can write to
+/// could otherwise hold a link that sends Kōrero's audio over another file.
+pub(crate) fn create_wav(
+    path: &std::path::Path,
+    spec: hound::WavSpec,
+) -> Result<hound::WavWriter<std::io::BufWriter<std::fs::File>>, String> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        o.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = o.open(path).map_err(|e| e.to_string())?;
+    hound::WavWriter::new(std::io::BufWriter::new(file), spec).map_err(|e| e.to_string())
+}
+
 /// Kōrero (meetings reliability, 2026-09-25): live capture health counters.
 /// ONE test touches the statics, so parallel test threads cannot interleave.
+
 #[cfg(test)]
 mod korero_live_stats_tests {
     use super::*;
+
+    #[test]
+    fn a_recording_is_never_written_over_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("korero-wav-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("meeting-x.wav");
+        let _ = std::fs::remove_file(&p);
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = create_wav(&p, spec).unwrap();
+        w.write_sample(0i16).unwrap();
+        w.finalize().unwrap();
+        assert!(create_wav(&p, spec).is_err(), "an existing file is refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_room_floor_applies_only_to_live_segmenters_of_a_room_meeting() {

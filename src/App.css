@@ -694,7 +694,11 @@ body::before {
 }
 .glass-card-interactive.glass-card-selected::before {
   opacity: 1;
-  animation: kx-rim-spin 4.2s linear infinite;
+  /* Two turns on selection, then rest; again while hovered. Endless was an idle GPU cost. */
+  animation: kx-rim-spin 4.2s linear 2 forwards;
+}
+.glass-card-interactive.glass-card-selected:hover::before {
+  animation-iteration-count: infinite;
 }
 @keyframes kx-rim-spin {
   from { --kx-rim-angle: 0deg; }

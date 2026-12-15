@@ -33,6 +33,67 @@ const LLM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 // token appears.
 const LLM_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const LLM_STREAM_TOTAL_CEILING: Duration = Duration::from_secs(3600);
+/// Kōrero 1.57 (security review, F28): the OpenAI-compatible stream gets the
+/// same bounds as the native Ollama path: one unterminated SSE frame may hold at
+/// most 1 MiB, and the whole reply at most 4 MiB of text.
+const MAX_SSE_FRAME: usize = 1 << 20;
+const MAX_SSE_OUTPUT: usize = 4 << 20;
+
+/// Kōrero 1.57 (security scan, 11 Dec 2026): an error reply is read up to
+/// 64 KiB, and only its own message, type and code go into the error string,
+/// which reaches the log. A provider can echo the dictated text in its error
+/// body (OpenRouter's moderation error carries the flagged input), and the
+/// log is what people attach to bug reports.
+const ERROR_BODY_CAP: usize = 64 << 10;
+const ERROR_MESSAGE_CHARS: usize = 300;
+/// A model list can be long (OpenRouter's runs to a few MB with
+/// descriptions), but not unbounded.
+const MODEL_LIST_CAP: usize = 16 << 20;
+
+/// What a failed reply may say about itself in an error message.
+async fn error_detail(response: reqwest::Response) -> String {
+    match crate::ollama_chat::read_bounded(response, ERROR_BODY_CAP).await {
+        Ok(body) => summarise_error_body(&body),
+        Err(_) => "the error reply was too large to read".to_string(),
+    }
+}
+
+fn summarise_error_body(body: &str) -> String {
+    fn shorten(s: &str) -> String {
+        let t: String = s.chars().take(ERROR_MESSAGE_CHARS).collect();
+        if t.len() < s.len() {
+            format!("{t}…")
+        } else {
+            t
+        }
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        let err = v.get("error").unwrap_or(&v);
+        let mut parts = Vec::new();
+        if let Some(m) = err
+            .as_str()
+            .or_else(|| err.get("message").and_then(|m| m.as_str()))
+        {
+            parts.push(shorten(m));
+        }
+        for key in ["type", "code"] {
+            match err.get(key) {
+                Some(Value::String(s)) => parts.push(format!("{key} {}", shorten(s))),
+                Some(Value::Number(n)) => parts.push(format!("{key} {n}")),
+                _ => {}
+            }
+        }
+        if parts.is_empty() {
+            return format!("a {}-byte JSON reply with no error message", body.len());
+        }
+        return parts.join("; ");
+    }
+    // A proxy's own error page is still recognised by cleanup_failure.
+    if body.to_ascii_lowercase().contains("proxy") {
+        return format!("a proxy's {}-byte error page", body.len());
+    }
+    format!("a {}-byte reply that was not JSON", body.len())
+}
 
 // Kōrero (v1.30.2): the non-streaming SAFETY NET below a failed stream was
 // doubly wrong for meetings — it inherited the 30 s total timeout and the
@@ -152,6 +213,10 @@ pub(crate) fn build_headers(
     provider: &PostProcessProvider,
     api_key: &str,
 ) -> Result<HeaderMap, String> {
+    // Kōrero 1.57 (security scan): every request that carries text or a key
+    // builds its headers here, so this is where a provider on this computer
+    // is checked to be listening under this person's account (or a service).
+    crate::loopback_guard::check(&provider.base_url)?;
     let mut headers = HeaderMap::new();
 
     // Common headers
@@ -444,6 +509,8 @@ pub async fn send_chat_completion_with_schema(
         if e.is_connect() && provider.is_local_provider {
             log::info!("Local LLM provider unreachable — attempting to start Ollama and retry.");
             if crate::commands::ollama::ensure_running(&provider.base_url).await {
+                // The port changed hands: check its owner again (1.57).
+                crate::loopback_guard::check(&provider.base_url)?;
                 response = client.post(&url).json(&request_body).send().await;
             }
         }
@@ -452,10 +519,7 @@ pub async fn send_chat_completion_with_schema(
 
     let status = response.status();
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read error response".to_string());
+        let error_text = error_detail(response).await;
         return Err(format!(
             "API request failed with status {}: {}",
             status, error_text
@@ -553,10 +617,7 @@ pub async fn send_chat_completion_meeting(
 
     let status = response.status();
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read error response".to_string());
+        let error_text = error_detail(response).await;
         return Err(format!(
             "API request failed with status {}: {}",
             status, error_text
@@ -692,6 +753,8 @@ pub async fn stream_chat_completion<F: FnMut(&str)>(
         if e.is_connect() && provider.is_local_provider {
             log::info!("Local LLM provider unreachable — attempting to start Ollama and retry.");
             if crate::commands::ollama::ensure_running(&provider.base_url).await {
+                // The port changed hands: check its owner again (1.57).
+                crate::loopback_guard::check(&provider.base_url)?;
                 response = send_once(&client).await;
             }
         }
@@ -706,10 +769,7 @@ pub async fn stream_chat_completion<F: FnMut(&str)>(
 
     let status = response.status();
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read error response".to_string());
+        let error_text = error_detail(response).await;
         return Err(format!(
             "API request failed with status {}: {}",
             status, error_text
@@ -734,7 +794,7 @@ pub async fn stream_chat_completion<F: FnMut(&str)>(
     // means a split character is simply still in the buffer when the next chunk
     // arrives. Frame text is valid UTF-8 by then, so the lossy decode has
     // nothing to mangle.
-    let mut bytes: Vec<u8> = Vec::new();
+    let mut frames = SseFrames::default();
     let mut full = String::new();
     let started = std::time::Instant::now();
     // Kōrero (meetings reliability, 2026-09-25): why the stream ended, so a
@@ -776,26 +836,27 @@ pub async fn stream_chat_completion<F: FnMut(&str)>(
                 ),
             );
         }
-        bytes.extend_from_slice(&chunk);
-        while let Some(idx) = find_frame_end(&bytes) {
-            // Safe to decode: a frame boundary is a character boundary, so no
-            // multi-byte sequence is split here.
-            let frame = String::from_utf8_lossy(&bytes[..idx]).into_owned();
-            bytes.drain(..idx + 2);
-            note_sse_meta(&frame, &mut meta);
-            if consume_sse_frame(&frame, &mut full, &mut on_delta) {
-                done = true;
-                break;
+        match frames.push(&chunk, |frame| {
+            consume_sse_frame_into(frame, &mut full, &mut on_delta, &mut meta)
+        }) {
+            Ok(true) => done = true,
+            Ok(false) => {}
+            Err(why) => {
+                log::warn!("Streaming post-process: {why}");
+                return partial_or_error(full, why);
             }
+        }
+        if full.len() > MAX_SSE_OUTPUT {
+            log::warn!("Streaming post-process passed the output limit.");
+            return partial_or_error(full, "the output passed the 4 MB safety limit");
         }
     }
     if !done {
         // Stream closed. Flush any trailing frame that arrived without a final
         // blank-line terminator (some servers just close the socket after the
         // last delta), so the closing tokens aren't lost.
-        let tail = String::from_utf8_lossy(&bytes).into_owned();
-        note_sse_meta(&tail, &mut meta);
-        consume_sse_frame(&tail, &mut full, &mut on_delta);
+        let tail = frames.rest();
+        consume_sse_frame_into(&tail, &mut full, &mut on_delta, &mut meta);
     }
     finish_stream(full, &meta)
 }
@@ -812,30 +873,10 @@ struct StreamMeta {
     saw_reasoning: bool,
 }
 
+#[cfg(test)]
 fn note_sse_meta(frame: &str, meta: &mut StreamMeta) {
-    for line in frame.lines() {
-        let Some(payload) = line.trim_start().strip_prefix("data:") else {
-            continue;
-        };
-        let payload = payload.trim();
-        if payload == "[DONE]" {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(payload) else {
-            continue;
-        };
-        let choice = &v["choices"][0];
-        if let Some(r) = choice["finish_reason"].as_str() {
-            meta.finish_reason = Some(r.to_string());
-        }
-        let delta = &choice["delta"];
-        if ["reasoning", "reasoning_content"]
-            .iter()
-            .any(|k| delta[*k].as_str().is_some_and(|s| !s.is_empty()))
-        {
-            meta.saw_reasoning = true;
-        }
-    }
+    let mut sink = String::new();
+    consume_sse_frame_into(frame, &mut sink, &mut |_: &str| {}, meta);
 }
 
 /// Kōrero (meetings reliability, 2026-09-25): a generation that stopped on
@@ -851,6 +892,59 @@ fn finish_stream(full: String, meta: &StreamMeta) -> Result<String, String> {
         return partial_or_error(full, why);
     }
     Ok(full)
+}
+
+/// Kōrero 1.57 (efficiency and security review, F28): the SSE byte buffer.
+/// It searches only the bytes it has not searched yet and drains consumed
+/// frames once per chunk; it used to rescan from the start on every chunk and
+/// front-drain on every frame, which is quadratic for a long frame. One
+/// unterminated frame may hold at most MAX_SSE_FRAME bytes.
+#[derive(Default)]
+struct SseFrames {
+    bytes: Vec<u8>,
+    /// Where the next terminator search starts.
+    scan_from: usize,
+}
+
+impl SseFrames {
+    /// Add a chunk and hand each complete frame to `on_frame`. Returns true as
+    /// soon as `on_frame` does (the `[DONE]` sentinel).
+    fn push(
+        &mut self,
+        chunk: &[u8],
+        mut on_frame: impl FnMut(&str) -> bool,
+    ) -> Result<bool, &'static str> {
+        self.bytes.extend_from_slice(chunk);
+        let mut start = 0usize;
+        loop {
+            let from = self.scan_from.max(start);
+            let Some(rel) = find_frame_end(&self.bytes[from..]) else {
+                // Keep the last byte in view: it may be the first `\n` of a terminator.
+                self.scan_from = self.bytes.len().saturating_sub(1).max(start);
+                break;
+            };
+            let idx = from + rel;
+            // Safe to decode: a frame boundary is a character boundary, so no
+            // multi-byte sequence is split here.
+            let frame = String::from_utf8_lossy(&self.bytes[start..idx]).into_owned();
+            start = idx + 2;
+            self.scan_from = start;
+            if on_frame(&frame) {
+                return Ok(true);
+            }
+        }
+        self.bytes.drain(..start);
+        self.scan_from -= start;
+        if self.bytes.len() > MAX_SSE_FRAME {
+            return Err("the provider sent a frame larger than 1 MB");
+        }
+        Ok(false)
+    }
+
+    /// Whatever arrived after the last terminator.
+    fn rest(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
 }
 
 /// Offset of the next `\n\n` frame terminator in the raw byte buffer.
@@ -869,7 +963,21 @@ fn find_frame_end(bytes: &[u8]) -> Option<usize> {
 /// Extracted so the streaming loop and the end-of-stream flush share one
 /// implementation — they had drifted into two near-copies, and only one of them
 /// treated `[DONE]` as a terminator.
+#[cfg(test)]
 fn consume_sse_frame<F: FnMut(&str)>(frame: &str, full: &mut String, on_delta: &mut F) -> bool {
+    consume_sse_frame_into(frame, full, on_delta, &mut StreamMeta::default())
+}
+
+/// The one SSE frame parser: content deltas go to `full` and `on_delta`, and
+/// how the stream ended goes to `meta`. Kōrero 1.57 (efficiency review): each
+/// `data:` line is parsed as JSON once; the stream loop used to parse every
+/// frame twice, once for the content and once for the ending.
+fn consume_sse_frame_into<F: FnMut(&str)>(
+    frame: &str,
+    full: &mut String,
+    on_delta: &mut F,
+    meta: &mut StreamMeta,
+) -> bool {
     for line in frame.lines() {
         let payload = match line.trim_start().strip_prefix("data:") {
             Some(p) => p.trim(),
@@ -878,12 +986,24 @@ fn consume_sse_frame<F: FnMut(&str)>(frame: &str, full: &mut String, on_delta: &
         if payload == "[DONE]" {
             return true;
         }
-        if let Ok(v) = serde_json::from_str::<Value>(payload) {
-            if let Some(piece) = v["choices"][0]["delta"]["content"].as_str() {
-                if !piece.is_empty() {
-                    on_delta(piece);
-                    full.push_str(piece);
-                }
+        let Ok(v) = serde_json::from_str::<Value>(payload) else {
+            continue;
+        };
+        let choice = &v["choices"][0];
+        if let Some(r) = choice["finish_reason"].as_str() {
+            meta.finish_reason = Some(r.to_string());
+        }
+        let delta = &choice["delta"];
+        if ["reasoning", "reasoning_content"]
+            .iter()
+            .any(|k| delta[*k].as_str().is_some_and(|s| !s.is_empty()))
+        {
+            meta.saw_reasoning = true;
+        }
+        if let Some(piece) = delta["content"].as_str() {
+            if !piece.is_empty() {
+                on_delta(piece);
+                full.push_str(piece);
             }
         }
     }
@@ -916,20 +1036,20 @@ pub async fn fetch_models(
 
     let status = response.status();
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Unknown error".to_string());
+        let error_text = error_detail(response).await;
         return Err(format!(
             "Model list request failed ({}): {}",
             status, error_text
         ));
     }
 
-    let parsed: serde_json::Value = response
-        .json()
+    // Kōrero 1.57 (security scan, 11 Dec 2026): read with a ceiling, so an
+    // endpoint that streams without end cannot fill memory.
+    let body = crate::ollama_chat::read_bounded(response, MODEL_LIST_CAP)
         .await
-        .map_err(|e| format!("Failed to parse response: {}", e))?;
+        .map_err(|_| "The model list was larger than expected and was not read.".to_string())?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("Failed to parse response: {}", e))?;
 
     let mut models = Vec::new();
 
@@ -1396,5 +1516,101 @@ mod korero_149_proxy_tests {
                 "{url}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod korero_157_sse_tests {
+    use super::*;
+
+    #[test]
+    fn error_bodies_keep_their_message_and_drop_echoed_input() {
+        let moderation = r#"{"error":{"code":403,"message":"Input was flagged","metadata":{"flagged_input":"my private dictation"}}}"#;
+        let s = summarise_error_body(moderation);
+        assert!(
+            s.contains("Input was flagged") && s.contains("code 403"),
+            "{s}"
+        );
+        assert!(!s.contains("private dictation"), "{s}");
+
+        // Ollama-style and the 404 the clean-up classifier looks for.
+        let s = summarise_error_body(r#"{"error":"model 'qwen3' not found"}"#);
+        assert_eq!(s, "model 'qwen3' not found");
+        let msg = format!("API request failed with status 404 Not Found: {s}");
+        assert_eq!(
+            crate::cleanup_failure::CleanupFailReason::classify(&msg),
+            crate::cleanup_failure::CleanupFailReason::ModelMissing
+        );
+
+        let s = summarise_error_body("<html>Squid proxy: access denied</html>");
+        assert!(s.contains("proxy") && !s.contains("Squid"), "{s}");
+        let s = summarise_error_body("echo: my private dictation");
+        assert!(!s.contains("private"), "{s}");
+        let long = format!(r#"{{"error":{{"message":"{}"}}}}"#, "x".repeat(5000));
+        assert!(summarise_error_body(&long).chars().count() <= ERROR_MESSAGE_CHARS + 1);
+    }
+
+    #[test]
+    fn sse_frames_split_terminators_and_characters_across_chunks() {
+        let mut f = SseFrames::default();
+        let mut got: Vec<String> = Vec::new();
+        let body = "data: {\"a\":\"ā\"}\n\ndata: two\n\ndata: three";
+        let bytes = body.as_bytes();
+        // Every split point, one byte at a time, must give the same frames.
+        for b in bytes.chunks(1) {
+            assert_eq!(
+                f.push(b, |fr| {
+                    got.push(fr.to_string());
+                    false
+                }),
+                Ok(false)
+            );
+        }
+        assert_eq!(got, vec!["data: {\"a\":\"ā\"}", "data: two"]);
+        assert_eq!(f.rest(), "data: three");
+    }
+
+    #[test]
+    fn sse_frames_stop_at_done_and_cap_an_unterminated_frame() {
+        let mut f = SseFrames::default();
+        assert_eq!(
+            f.push(b"data: x\n\ndata: [DONE]\n\n", |fr| fr.contains("[DONE]")),
+            Ok(true)
+        );
+
+        let mut g = SseFrames::default();
+        let big = vec![b'a'; MAX_SSE_FRAME / 2 + 1];
+        assert_eq!(g.push(&big, |_| false), Ok(false));
+        assert!(
+            g.push(&big, |_| false).is_err(),
+            "a 1 MB frame with no end must stop"
+        );
+
+        // A long run of bare newlines is many empty frames, not a slow rescan.
+        let mut h = SseFrames::default();
+        let mut n = 0;
+        assert_eq!(
+            h.push(&vec![b'\n'; 200_000], |_| {
+                n += 1;
+                false
+            }),
+            Ok(false)
+        );
+        assert_eq!(n, 100_000);
+    }
+
+    #[test]
+    fn one_parse_gives_both_content_and_ending() {
+        let mut full = String::new();
+        let mut meta = StreamMeta::default();
+        let frame = r#"data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":"length"}]}"#;
+        assert!(!consume_sse_frame_into(
+            frame,
+            &mut full,
+            &mut |_: &str| {},
+            &mut meta
+        ));
+        assert_eq!(full, "Hi");
+        assert_eq!(meta.finish_reason.as_deref(), Some("length"));
     }
 }

@@ -8,6 +8,8 @@
 
 Many AI note-takers send every word of a meeting to a cloud service, often overseas, and some join the call as a bot. Kōrero does the listening, the transcript and the speaker labels on your own laptop, so it suits conversations you would not paste into a website.
 
+Current version: **v1.58.0** ([release notes](https://github.com/nkeating-cmd/korero/releases/tag/v1.58.0)).
+
 ## Who it is for
 
 - **Public servants and advisers** who need meeting notes but can't put sensitive discussions through an offshore AI service.
@@ -18,6 +20,7 @@ Many AI note-takers send every word of a meeting to a cloud service, often overs
 
 - **Dictate anywhere.** Press a shortcut, speak, and the text appears where your cursor is, in any app.
 - **Meetings without a bot.** Record both sides of a Teams, Zoom or Google Meet call, or everyone around a table. When you stop, Kōrero rebuilds the transcript, labels the speakers and writes the notes. Check the speaker labels before you rely on them: in testing, about a fifth of the speech was missed or given to the wrong speaker.
+- **Choose the microphone and call audio.** Pick them before a meeting, or switch either one mid-meeting without losing your place. If a headset drops out, Kōrero moves to the Windows default and tells you.
 - **A crash doesn't lose a meeting.** Audio is written to disk as you record, and can be transcribed again at any time.
 - **AI that stays home.** New installs use AI on your own computer for notes and clean-up. Kōrero checks your hardware, suggests a model that fits, and downloads and tests it in one step. Cloud AI is optional, off until you turn it on, and labelled wherever text would leave your computer.
 - **Learns your words.** Correct a misheard name twice and Kōrero gets it right from then on. What it learns stays on your computer.

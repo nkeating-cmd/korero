@@ -5,7 +5,9 @@ mod audio_feedback;
 pub mod audio_toolkit;
 pub mod cli;
 mod cleanup_failure; // Kōrero 1.49: why a clean-up did not land
+mod loopback_guard; // Kōrero 1.57: who listens on a loopback port before text goes there
 mod clipboard;
+mod cohere2; // Kōrero 1.57: Cohere Transcribe 2 engine (own ONNX export)
 mod commands;
 mod crash; // Kōrero (v1.12.0): global panic hook + crash report files
 mod corrections; // Kōrero (v1.15.0): user-taught transcription corrections
@@ -583,6 +585,7 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             settings::set_meeting_export_dir,
             settings::set_tts_engine_dir, // Kōrero 1.44: voice engine folder (Models)
             meeting::meeting_dirs_info,
+            meeting::meeting_storage_usage,
             meeting::meeting_export_transcript_to,
             meeting::meeting_save_audio_brief_to, // Kōrero 1.54.1 (audit F2)
             meeting::meeting_move_recordings,
@@ -1140,6 +1143,13 @@ pub fn run(cli_args: CliArgs) {
             // If start_hidden but tray is disabled, we must show the window
             // anyway. Without a tray icon, the dock is the only way back in.
             let tray_available = settings.show_tray_icon && !cli_args.no_tray;
+            // Kōrero 1.57: an evaluation run never opens a window. It used to,
+            // because its sandboxed settings are the defaults (not start_hidden):
+            // every --eval-transcribe run put a Kōrero window on the screen
+            // until it finished, which looked like a broken second Kōrero.
+            if cli_args.is_eval() {
+                return Ok(());
+            }
             if should_force_show || !should_hide || !tray_available {
                 show_main_window(&app_handle);
             }
