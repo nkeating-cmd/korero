@@ -1,6 +1,7 @@
 # Kōrero CI — github.com/nkeating-cmd/korero
 #
-# Two jobs:
+# Three jobs:
+#   deps-audit — every push/PR: workflow policy check, cargo audit, bun audit.
 #   check   — every push/PR to main: cargo clippy + cargo test + frontend build.
 #             Kills the "staged but never built" failure class: every commit
 #             gets compiled off-machine, independent of the local toolchain.
@@ -24,17 +25,60 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Fails the build on any RustSec advisory or high/critical npm advisory that
+  # is not fixed in the lockfiles or listed, with a reason, in
+  # src-tauri/.cargo/audit.toml. Runs on Linux: it only reads lockfiles.
+  deps-audit:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - name: Workflow policy check
+        run: bash scripts/ci/check-workflows.sh
+
+      - name: Install cargo-audit (pinned)
+        run: cargo +stable install cargo-audit --version 0.22.2 --locked
+
+      - name: cargo audit
+        working-directory: src-tauri
+        run: cargo +stable audit --deny warnings
+
+      - name: bun audit
+        run: bun audit --audit-level high
+
+      # L-024: espeak-rs builds espeak-ng (GPL-3). misaki-rs must keep its
+      # espeak feature off; this fails if anything pulls it back in.
+      - name: No GPL espeak in the tree
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          if cargo +stable tree --locked -i espeak-rs --target all 2>/dev/null | grep -q .; then
+            echo "::error::espeak-rs is in the dependency tree (L-024)"; exit 1
+          fi
+
   check:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
 
       # Pinned to match rust-toolchain.toml (see the note there): Rust 1.100's
       # Cargo build-dir layout breaks ort-sys 2.0.0-rc.12's DLL copy.
@@ -44,13 +88,13 @@ jobs:
           toolchain: 1.99.1
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
       - name: Frontend install + typecheck + build
         run: |
-          bun install
+          bun install --frozen-lockfile
           bun run build
 
       # Non-fatal: the runner's stable clippy is newer than the local
@@ -87,9 +131,11 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
 
       - name: Install Rust (1.99.1, pinned)
         if: ${{ env.TAURI_SIGNING_PRIVATE_KEY != '' && env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
@@ -97,21 +143,21 @@ jobs:
         with:
           toolchain: 1.99.1
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ env.TAURI_SIGNING_PRIVATE_KEY != '' && env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
         with:
           workspaces: src-tauri
 
       - name: Frontend install
         if: ${{ env.TAURI_SIGNING_PRIVATE_KEY != '' && env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
-        run: bun install
+        run: bun install --frozen-lockfile
 
       # Both secrets required: a key with an EMPTY password makes the signer
       # prompt on stdin and the build hangs forever (Windows cannot hold an empty
       # env var) — so gate on both to avoid a hung CI job.
       - name: Build + draft release (NSIS, signed)
         if: ${{ env.TAURI_SIGNING_PRIVATE_KEY != '' && env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
