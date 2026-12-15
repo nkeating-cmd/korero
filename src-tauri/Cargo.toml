@@ -76,7 +76,7 @@ tauri-plugin-fs = "2.4.4"
 nnnoiseless = { version = "0.5", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rdev = { git = "https://github.com/rustdesk-org/rdev" }
+rdev = { git = "https://github.com/rustdesk-org/rdev", rev = "a90dbe1172f8832f54c97c62e823c5a34af5fdfe" }
 cpal = "0.16.0"
 anyhow = "1.0.95"
 rubato = "0.16.2"
@@ -84,7 +84,7 @@ hound = "3.5.1"
 log = "0.4.25"
 env_filter = "0.1.0"
 tokio = "1.43.0"
-vad-rs = { git = "https://github.com/cjpais/vad-rs", default-features = false }
+vad-rs = { git = "https://github.com/cjpais/vad-rs", rev = "2a412ed858695b9251f3f5a1a20d95b59fa7c498", default-features = false }
 enigo = "0.6.1"
 # Kōrero (v1.16.1): + AAC/M4A decode for meeting audio import (symphonia
 # backends; additive to default features, which keep wav/mp3/flac/vorbis).
@@ -106,7 +106,7 @@ enigo = "0.6.1"
 # CAF and AIFF come along for the same reason: they are the rest of the Apple
 # recording family, they are demuxers rather than codecs so they are cheap, and
 # a client handing over a recording is exactly where they turn up.
-rodio = { git = "https://github.com/cjpais/rodio.git", features = [
+rodio = { git = "https://github.com/cjpais/rodio.git", rev = "fed30292db417cb95305c118c0e1d804fb74cbff", features = [
   "symphonia-aac",     # codec: AAC, the other common .m4a payload
   "symphonia-alac",    # codec: Apple Lossless — v1.30.1, the actual bug
   "symphonia-isomp4",  # container: .m4a / .mp4
@@ -208,7 +208,7 @@ arboard = "3.6"
 clipboard-win = "5.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", rev = "da9c9a8d4eb7f0524a2508988df1a7d9585b4904" } # branch v2.1
 # Kōrero (2026-05-17 PM, T2.1): version aligned to base.
 transcribe-rs = { version = "0.3.11", features = ["whisper-metal"] }
 
