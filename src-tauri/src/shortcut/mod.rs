@@ -694,7 +694,8 @@ pub fn change_paste_method_setting(app: AppHandle, method: String) -> Result<(),
             PasteMethod::CtrlV
         }
     };
-    settings.paste_method = parsed;
+    // Kōrero 1.58: on Windows external_script falls back to Ctrl+V.
+    settings.paste_method = settings::effective_paste_method(parsed);
     settings::write_settings(&app, settings);
     Ok(())
 }
@@ -740,6 +741,14 @@ pub fn change_external_script_path_setting(
     path: Option<String>,
 ) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
+    // Kōrero 1.58: Windows never runs an external paste script, so it never
+    // stores a path for one either; the paste method falls back to Ctrl+V.
+    if cfg!(windows) {
+        settings.external_script_path = None;
+        settings.paste_method = settings::effective_paste_method(settings.paste_method);
+        settings::write_settings(&app, settings);
+        return Err("External paste scripts aren't supported on Windows.".to_string());
+    }
     settings.external_script_path = path;
     settings::write_settings(&app, settings);
     Ok(())

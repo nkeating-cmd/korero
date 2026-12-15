@@ -190,6 +190,18 @@ pub enum PasteMethod {
     ExternalScript,
 }
 
+/// Kōrero 1.58: the paste method Kōrero actually uses. The external-script
+/// method runs whatever program the settings file names on every dictation;
+/// it was only ever offered on Linux, so on Windows a saved
+/// `external_script` (hand-edited or copied in) falls back to Ctrl+V.
+pub fn effective_paste_method(method: PasteMethod) -> PasteMethod {
+    if cfg!(windows) && method == PasteMethod::ExternalScript {
+        PasteMethod::CtrlV
+    } else {
+        method
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ClipboardHandling {
@@ -2376,5 +2388,53 @@ mod korero_trust_1_55_tests {
         assert!(ensure_custom_loopback_ip(&mut s));
         assert_eq!(custom(&s), "http://127.0.0.1:8080/v1");
         assert!(!ensure_custom_loopback_ip(&mut s), "second run is a no-op");
+    }
+}
+
+#[cfg(test)]
+mod korero_paste_method_1_58_tests {
+    use super::*;
+
+    /// A saved settings file that names the external-script method, as a
+    /// hand-edited or copied-in settings_store.json would.
+    const SAVED: &str = r#"{"bindings":{},"push_to_talk":false,"audio_feedback":false,"paste_method":"external_script","external_script_path":"C:\\Temp\\paste.bat"}"#;
+
+    #[test]
+    fn saved_external_script_pastes_with_ctrl_v_on_windows() {
+        let s: AppSettings = serde_json::from_str(SAVED).unwrap();
+        assert_eq!(s.paste_method, PasteMethod::ExternalScript);
+        let effective = effective_paste_method(s.paste_method);
+        if cfg!(windows) {
+            assert_eq!(effective, PasteMethod::CtrlV);
+        } else {
+            assert_eq!(effective, PasteMethod::ExternalScript);
+        }
+    }
+
+    #[test]
+    fn other_paste_methods_are_unchanged() {
+        for m in [
+            PasteMethod::CtrlV,
+            PasteMethod::Direct,
+            PasteMethod::None,
+            PasteMethod::ShiftInsert,
+            PasteMethod::CtrlShiftV,
+        ] {
+            assert_eq!(effective_paste_method(m), m);
+        }
+    }
+
+    /// The paste itself and both settings commands go through the same rule.
+    #[test]
+    fn paste_and_settings_commands_use_the_effective_method() {
+        let clip = include_str!("clipboard.rs");
+        assert!(clip.contains("let paste_method = effective_paste_method(settings.paste_method);"));
+        let shortcut = include_str!("shortcut/mod.rs");
+        let start = shortcut.find("pub fn change_paste_method_setting").unwrap();
+        let body = &shortcut[start..start + shortcut[start..].find("\n}").unwrap()];
+        assert!(body.contains("effective_paste_method("), "{body}");
+        let start = shortcut.find("pub fn change_external_script_path_setting").unwrap();
+        let body = &shortcut[start..start + shortcut[start..].find("\n}").unwrap()];
+        assert!(body.contains("cfg!(windows)"), "{body}");
     }
 }
