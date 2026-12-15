@@ -19,10 +19,7 @@
         "scope": {
           "allow": [
             "$APPDATA/meetings/**",
-            "$APPDATA/recordings/**",
-            "$AUDIO/**",
-            "$DOCUMENT/**",
-            "$DOWNLOAD/**"
+            "$APPDATA/recordings/**"
           ],
           "requireLiteralLeadingDot": false
         }

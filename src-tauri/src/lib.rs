@@ -1,6 +1,7 @@
 mod actions;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod apple_intelligence;
+mod asset_scope; // Kōrero 1.58: what in-app playback may read
 mod audio_feedback;
 pub mod audio_toolkit;
 pub mod cli;
@@ -1086,6 +1087,10 @@ pub fn run(cli_args: CliArgs) {
             // Registered BEFORE initialize_core_logic so every get_settings() call
             // during init hits RAM, not disk + keychain.
             app.manage(SettingsCache(Arc::new(RwLock::new(settings.clone()))));
+
+            // Kōrero 1.58: the playback folders and imported files, now that
+            // the static asset scope no longer names whole user folders.
+            asset_scope::allow_at_startup(&app_handle);
 
             initialize_core_logic(&app_handle);
 

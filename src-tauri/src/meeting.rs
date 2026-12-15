@@ -1251,6 +1251,8 @@ pub async fn meeting_transcribe_file(app: AppHandle, path: String) -> Result<Str
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
+    // Kōrero 1.58: an import plays from where it is; let playback read it.
+    crate::asset_scope::remember_import(&app, &path);
     // v1.19.0: surface per-window progress to the import / re-transcribe UI.
     let progress = Some(TranscribeProgress {
         app: app.clone(),

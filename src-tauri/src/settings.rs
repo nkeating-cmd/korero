@@ -1314,6 +1314,9 @@ pub fn set_meeting_recording_dir(app: AppHandle, dir: Option<String>) -> Result<
         ),
         None => None,
     };
+    if let Some(dir) = cleaned.as_deref() {
+        crate::asset_scope::allow_recording_dir(&app, std::path::Path::new(dir));
+    }
     let mut settings = get_settings(&app);
     settings.meeting_recording_dir = cleaned;
     write_settings(&app, settings);
