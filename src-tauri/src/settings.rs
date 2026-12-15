@@ -561,6 +561,30 @@ impl SecretMap {
     }
 }
 
+/// Kōrero 1.58 (D1): a device chosen for meetings, kept by its Windows
+/// endpoint ID (stable when the friendly name gains a "2- " prefix) with the
+/// friendly name as a fallback for when the ID is gone.
+#[derive(Serialize, Deserialize, Debug, Clone, Type, PartialEq, Eq)]
+pub struct MeetingDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// Kōrero 1.58 (D1): store a meeting device choice (None = the default for
+/// that side). Touches only the meeting fields: never the dictation
+/// microphone or the feedback-sound output.
+pub(crate) fn apply_meeting_device(
+    settings: &mut AppSettings,
+    others: bool,
+    device: Option<MeetingDevice>,
+) {
+    if others {
+        settings.meeting_output = device;
+    } else {
+        settings.meeting_mic = device;
+    }
+}
+
 /* still handy for composing the initial JSON in the store ------------- */
 #[derive(Serialize, Deserialize, Debug, Clone, Type)]
 pub struct AppSettings {
@@ -681,6 +705,16 @@ pub struct AppSettings {
     // each export, so the dialog reopens where the user last saved.
     #[serde(default)]
     pub meeting_export_dir: Option<String>,
+    /// Kōrero 1.58 (D1): the microphone meetings record as You. None = the
+    /// dictation microphone (`selected_microphone`), which is how every
+    /// meeting recorded before 1.58. Choosing a meeting microphone never
+    /// changes the dictation one.
+    #[serde(default)]
+    pub meeting_mic: Option<MeetingDevice>,
+    /// Kōrero 1.58 (D1): the output meetings record as Others. None = follow
+    /// Windows' default output, as before 1.58.
+    #[serde(default)]
+    pub meeting_output: Option<MeetingDevice>,
     // Kōrero 1.44: the folder of the on-device voice engine (audio brief),
     // chosen in Settings → Models. None = look in the usual places
     // (KORERO_TTS_DIR, %APPDATA%\com.kyt.korero\tts, next to the app).
@@ -1736,6 +1770,8 @@ pub fn get_default_settings() -> AppSettings {
         post_process_app_routes: Vec::new(),
         meeting_recording_dir: None,
         meeting_export_dir: None,
+        meeting_mic: None,
+        meeting_output: None,
         tts_engine_dir: None,
         tts_engine: None,
         tts_voice_model: None,
@@ -2220,6 +2256,54 @@ mod eval_knob_tests {
         )
         .unwrap();
         assert!(!s.update_checks_enabled);
+    }
+}
+
+/// Kōrero 1.58 (D1): meeting device choices.
+#[cfg(test)]
+mod korero_meeting_device_tests {
+    use super::*;
+
+    #[test]
+    fn an_older_store_records_meetings_as_before() {
+        let s: AppSettings = serde_json::from_str(
+            r#"{"bindings":{},"push_to_talk":false,"audio_feedback":false,"selected_microphone":"Microphone (BRIO)"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.meeting_mic, None, "None = the dictation microphone");
+        assert_eq!(
+            s.meeting_output, None,
+            "None = follow Windows' default output"
+        );
+        assert_eq!(get_default_settings().meeting_mic, None);
+        assert_eq!(get_default_settings().meeting_output, None);
+    }
+
+    #[test]
+    fn choosing_a_meeting_microphone_never_changes_the_dictation_one() {
+        let mut s = get_default_settings();
+        s.selected_microphone = Some("Headset Microphone".into());
+        s.selected_output_device = Some("Speakers".into());
+        let brio = MeetingDevice {
+            id: "{0.0.1.00000000}.{brio}".into(),
+            name: "Microphone (Logitech BRIO)".into(),
+        };
+        apply_meeting_device(&mut s, false, Some(brio.clone()));
+        assert_eq!(s.meeting_mic, Some(brio));
+        assert_eq!(s.selected_microphone.as_deref(), Some("Headset Microphone"));
+        let pro = MeetingDevice {
+            id: "{0.0.0.00000000}.{prox2}".into(),
+            name: "Headphones (PRO X 2)".into(),
+        };
+        apply_meeting_device(&mut s, true, Some(pro.clone()));
+        assert_eq!(s.meeting_output, Some(pro));
+        assert_eq!(s.selected_output_device.as_deref(), Some("Speakers"));
+        apply_meeting_device(&mut s, false, None);
+        assert_eq!(s.meeting_mic, None);
+        assert_eq!(s.selected_microphone.as_deref(), Some("Headset Microphone"));
+        // Round-trips through the store.
+        let back: AppSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.meeting_output, s.meeting_output);
     }
 }
 

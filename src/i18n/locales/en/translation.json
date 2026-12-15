@@ -780,5 +780,18 @@
     "micBlocked": "Microphone is blocked",
     "fix": "Fix",
     "fixHint": "Open the microphone settings in Kōrero"
+  },
+  "meetingDevices": {
+    "youLabel": "Microphone (You)",
+    "othersLabel": "Call audio (Others)",
+    "sameAsDictation": "Same as dictation ({{name}})",
+    "sameAsDictationDefault": "Same as dictation (Windows default)",
+    "followDefault": "Follow Windows default ({{name}})",
+    "followDefaultPlain": "Follow Windows default",
+    "notConnected": "{{name}} (not connected)",
+    "hint": "Only meetings use these. Your dictation microphone stays as it is.",
+    "loading": "Looking for devices…",
+    "saveFailed": "Couldn't save the device: {{error}}",
+    "noCallAudio": "No call audio captured ({{name}}). If your call plays through another device, such as a headset, choose it under Call audio, then test again with audio playing."
   }
 }

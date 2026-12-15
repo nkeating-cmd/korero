@@ -22,30 +22,22 @@
 //! The cpal `Stream` is created and held on the worker thread (cpal streams are
 //! not Send); the capture is controlled via an atomic stop flag.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{Device, Sample, SizedSample};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
-use crate::audio_toolkit::audio::FrameResampler;
 use crate::audio_toolkit::vad::{SileroVad, SmoothedVad, VoiceActivityDetector};
+use crate::meeting_sink::{downmix_into, Source, SourceLink};
 
 const TARGET_RATE: usize = 16_000;
-/// Resampler frame size; small for low latency. Phase B's VAD consumes the
-/// same frames.
-const FRAME_DUR: Duration = Duration::from_millis(30);
 /// Flush the WAV header every ~5 s of audio so a crash still leaves a valid file.
-/// (pub(crate): shared with the native WASAPI loopback sink, v1.13.6.)
+/// (pub(crate): used by the meeting Sink, `meeting_sink.rs`.)
 pub(crate) const FLUSH_EVERY_SAMPLES: u64 = (TARGET_RATE as u64) * 5;
-/// Bounded frame channel: ~256 device callbacks ≈ 2.5 s of audio at WASAPI's
-/// typical 10 ms cadence. If the writer stalls longer than that, frames are
-/// dropped (counted + logged) rather than growing RAM without limit.
-const CHANNEL_CAPACITY: usize = 256;
 /// Abort capture once this many samples have failed to write (~0.3 s at
 /// 16 kHz). Disk-full fails every sample, so this trips in well under a second
 /// instead of silently "recording" nothing.
@@ -325,6 +317,32 @@ impl Segmenter {
 
     /// Feed one resampled 16 kHz frame (the ~30 ms frames the captures emit).
     pub(crate) fn push(&mut self, frame: &[f32]) {
+        self.push_inner(frame, true);
+    }
+
+    /// Kōrero 1.58 (D1): silence the sink wrote because the device sent
+    /// nothing. It moves the segmenter's clock like real audio, so start_ms
+    /// stays equal to the offset in the WAV, but it is not counted as audio
+    /// the device delivered: the health checks must still see a silent
+    /// loopback as silent.
+    pub(crate) fn push_padding(&mut self, frame: &[f32]) {
+        self.push_inner(frame, false);
+    }
+
+    /// Kōrero 1.58 (D2): the device changed. Ship what is buffered and start
+    /// afresh, so one segment never spans two devices.
+    pub(crate) fn flush(&mut self) {
+        self.finish();
+        self.buf.clear();
+        self.trailing_quiet = 0;
+        self.speech_peak = 0.0;
+        self.had_voice = false;
+        if let Some(vad) = self.vad.as_mut() {
+            vad.reset();
+        }
+    }
+
+    fn push_inner(&mut self, frame: &[f32], real: bool) {
         if frame.is_empty() {
             return;
         }
@@ -336,7 +354,7 @@ impl Segmenter {
         let rms = (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
         self.buf.extend_from_slice(frame);
         self.samples_seen += frame.len();
-        if let Some(st) = self.stats {
+        if let Some(st) = self.stats.filter(|_| real) {
             st.samples.fetch_add(frame.len() as u64, Ordering::Relaxed);
             if rms >= self.floor {
                 st.loud_frames.fetch_add(1, Ordering::Relaxed);
@@ -447,305 +465,107 @@ impl Segmenter {
     }
 }
 
-/// One device being captured to one streaming WAV.
-pub struct StreamCapture {
-    stop_flag: Arc<AtomicBool>,
-    worker: Option<JoinHandle<Result<u64, String>>>,
-    pub path: PathBuf,
+/// Kōrero 1.58 (D1): a cpal device as a meeting `Source`. It only moves audio:
+/// the callback downmixes into a pooled buffer and hands it to the side's
+/// Sink, which owns the WAV, resampler, segmenter and meters. The cpal
+/// `Stream` is not Send, so it is built and held on its own thread.
+pub(crate) struct CpalSource {
+    name: String,
+    id: Option<String>,
+    stop_tx: mpsc::Sender<()>,
+    worker: Option<JoinHandle<()>>,
 }
 
-impl StreamCapture {
-    /// Start capturing `device` (with its native `config`) to `path` as a
-    /// streaming 16 kHz mono WAV. Fails fast (within ~5 s) if the stream can't
-    /// be built or started — e.g. loopback unsupported on this device.
-    ///
-    /// `app` (when provided) receives a `meeting-capture-error` event if the
-    /// capture aborts mid-meeting (e.g. disk full), plus `meeting-level`
-    /// events every ~200 ms tagged with `source` ("you" / "others") so the UI
-    /// can show live input meters and captured-duration counters.
-    /// `segments` (Phase B, v1.14.0): when provided, an energy-gated
-    /// segmenter taps the same 16 kHz frames and ships speech segments for
-    /// live transcription. Purely additive — the WAV sink is unaffected.
-    pub fn start(
+impl CpalSource {
+    /// Open `device` with its default config (`input` false: a loopback
+    /// stream on an output device, the old fallback for Others). Fails within
+    /// ~5 s if the stream can't be built or started.
+    pub(crate) fn open(
         device: Device,
-        config: cpal::SupportedStreamConfig,
-        path: PathBuf,
-        app: Option<AppHandle>,
-        source: &'static str,
-        segments: Option<SegmentSender>,
-        paused: Arc<AtomicBool>,
+        name: String,
+        id: Option<String>,
+        input: bool,
+        link: SourceLink,
     ) -> Result<Self, String> {
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let stop_for_worker = stop_flag.clone();
-        let paused_for_worker = paused.clone();
-        let worker_path = path.clone();
+        let config = if input {
+            device.default_input_config()
+        } else {
+            device.default_output_config()
+        }
+        .map_err(|e| format!("{name}: no usable format ({e})"))?;
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
-
-        let worker = std::thread::spawn(move || -> Result<u64, String> {
-            let in_rate = config.sample_rate().0 as usize;
-            let channels = config.channels() as usize;
-
-            // BOUNDED channel (v1.13.3): back-pressure drops frames in the
-            // device callback instead of queueing unbounded RAM if the disk
-            // writer stalls.
-            let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(CHANNEL_CAPACITY);
-            // Buffer pool (v1.13.4): the worker returns drained Vecs to the
-            // device callback for reuse, so the steady-state audio path makes
-            // no heap allocations (RT-audio hygiene — allocation in a device
-            // callback can glitch under memory pressure). Pool population is
-            // bounded by the frames in flight (≤ CHANNEL_CAPACITY + 1).
-            let (pool_tx, pool_rx) = mpsc::channel::<Vec<f32>>();
-            let stream = match build_stream_for(&device, &config, channels, tx, pool_rx) {
-                Ok(s) => s,
-                Err(e) => {
-                    let msg = format!("Failed to build capture stream: {e}");
-                    let _ = init_tx.send(Err(msg.clone()));
-                    return Err(msg);
-                }
-            };
-            if let Err(e) = stream.play() {
-                let msg = format!("Failed to start capture stream: {e}");
-                let _ = init_tx.send(Err(msg.clone()));
-                return Err(msg);
-            }
-
-            let spec = hound::WavSpec {
-                channels: 1,
-                sample_rate: TARGET_RATE as u32,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            };
-            let mut writer = match create_wav(&worker_path, spec) {
-                Ok(w) => w,
-                Err(e) => {
-                    let msg = format!("Failed to create {}: {e}", worker_path.display());
-                    let _ = init_tx.send(Err(msg.clone()));
-                    return Err(msg);
-                }
-            };
-            let _ = init_tx.send(Ok(()));
-
-            let mut resampler = FrameResampler::new(in_rate, TARGET_RATE, FRAME_DUR);
-            let mut written: u64 = 0;
-            let mut last_flush: u64 = 0;
-            // v1.13.3: failed sample writes / flushes accumulate here; past
-            // MAX_WRITE_ERRORS the capture aborts and surfaces the failure.
-            let mut write_errors: u64 = 0;
-            let mut abort_err: Option<String> = None;
-            // v1.13.5: live meter state.
-            let mut window_peak: f32 = 0.0;
-            let mut last_emit = Instant::now();
-            // Phase B (v1.14.0): optional live segmenter. v1.19.0: gated by the
-            // same bundled Silero model the dictation path uses (built on this
-            // worker thread — the VAD is not Send).
-            let mut segmenter = segments.map(|tx| {
-                Segmenter::new(source, tx, build_meeting_vad(app.as_ref(), source))
-                    .with_live_stats()
-            });
-
-            loop {
-                match rx.recv_timeout(Duration::from_millis(200)) {
-                    Ok(mut raw) => {
-                        // v1.19.0: while paused, drop the frame entirely — don't
-                        // write it, don't segment it, don't move the meter. The
-                        // device stream stays OPEN (no re-acquisition), so the
-                        // WAV is simply continuous-with-gaps and paused speech
-                        // never reaches the transcript.
-                        if !paused_for_worker.load(Ordering::Relaxed) {
-                            // Track the window peak for the UI level meter.
-                            for &s in raw.iter() {
-                                let a = s.abs();
-                                if a > window_peak {
-                                    window_peak = a;
-                                }
-                            }
-                            resampler.push(&raw, |frame: &[f32]| {
-                                // Phase B (v1.14.0): live segmentation taps the
-                                // same frames the WAV sink writes.
-                                if let Some(seg) = segmenter.as_mut() {
-                                    seg.push(frame);
-                                }
-                                for &s in frame {
-                                    let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                                    if writer.write_sample(v).is_err() {
-                                        write_errors += 1;
-                                    } else {
-                                        written += 1;
-                                    }
-                                }
-                            });
-                        }
-                        // v1.13.4: return the drained buffer to the callback's
-                        // pool for reuse (allocation-free steady state).
-                        raw.clear();
-                        let _ = pool_tx.send(raw);
+        let worker = std::thread::Builder::new()
+            .name("meeting-cpal-source".into())
+            .spawn(move || {
+                let stream = match build_stream_for(&device, &config, link) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(format!("Failed to build capture stream: {e}")));
+                        return;
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        // No audio (silent loopback is normal) — fall through so
-                        // the stop flag below is still observed promptly.
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                if let Err(e) = stream.play() {
+                    let _ = init_tx.send(Err(format!("Failed to start capture stream: {e}")));
+                    return;
                 }
-
-                // v1.13.5: live level/progress events for the Meetings meters.
-                // Emitted on a timer (not per-buffer) so a totally silent
-                // stream still reports level 0 / 0 samples instead of a frozen
-                // meter — that distinction is exactly what makes "recording
-                // but capturing nothing" visible.
-                if let Some(app) = &app {
-                    if last_emit.elapsed() >= LEVEL_EVERY {
-                        let _ = app.emit(
-                            "meeting-level",
-                            LevelEvent {
-                                source,
-                                level: window_peak,
-                                written,
-                            },
-                        );
-                        window_peak = 0.0;
-                        last_emit = Instant::now();
-                    }
-                }
-
-                if write_errors > MAX_WRITE_ERRORS {
-                    abort_err = Some(format!(
-                        "Recording to {} is failing (disk full or unwritable). \
-                         Audio captured before the failure has been kept.",
-                        worker_path.display()
-                    ));
-                    break;
-                }
-
-                if written.saturating_sub(last_flush) >= FLUSH_EVERY_SAMPLES {
-                    if let Err(e) = writer.flush() {
-                        log::warn!("Meeting WAV flush failed: {e}");
-                        write_errors += FLUSH_ERROR_WEIGHT;
-                    }
-                    last_flush = written;
-                }
-
-                if stop_for_worker.load(Ordering::Relaxed) {
-                    // Drain anything already in the channel, then emit the
-                    // resampler tail. If we were stopped while paused, the
-                    // pending frames are post-pause audio to discard — but the
-                    // resampler tail (pre-pause residual) is still flushed.
-                    let paused_now = paused_for_worker.load(Ordering::Relaxed);
-                    while let Ok(raw) = rx.try_recv() {
-                        if paused_now {
-                            continue;
-                        }
-                        resampler.push(&raw, |frame: &[f32]| {
-                            if let Some(seg) = segmenter.as_mut() {
-                                seg.push(frame);
-                            }
-                            for &s in frame {
-                                let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                                if writer.write_sample(v).is_err() {
-                                    write_errors += 1;
-                                } else {
-                                    written += 1;
-                                }
-                            }
-                        });
-                    }
-                    resampler.finish(|frame: &[f32]| {
-                        if let Some(seg) = segmenter.as_mut() {
-                            seg.push(frame);
-                        }
-                        for &s in frame {
-                            let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                            if writer.write_sample(v).is_err() {
-                                write_errors += 1;
-                            } else {
-                                written += 1;
-                            }
-                        }
-                    });
-                    break;
-                }
-            }
-
-            drop(stream); // close the device stream before finalising
-
-            // Phase B: ship any final partial segment, then drop the sender so
-            // the live-transcription consumer can drain and exit.
-            if let Some(seg) = segmenter.as_mut() {
-                seg.finish();
-            }
-            drop(segmenter);
-
-            if let Some(msg) = abort_err {
-                // Best-effort finalise so the pre-failure audio stays a valid
-                // WAV; the periodic flush already kept the header consistent.
-                let _ = writer.finalize();
-                log::error!("Meeting capture aborted: {msg}");
-                if let Some(app) = &app {
-                    let _ = app.emit("meeting-capture-error", msg.clone());
-                }
-                return Err(msg);
-            }
-
-            writer
-                .finalize()
-                .map_err(|e| format!("Failed to finalise meeting WAV: {e}"))?;
-            Ok(written)
-        });
-
+                let _ = init_tx.send(Ok(()));
+                // Hold the stream until stop() (or the owner vanishes).
+                let _ = stop_rx.recv();
+                drop(stream);
+            })
+            .map_err(|e| format!("Could not start the capture thread: {e}"))?;
         match init_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => Ok(Self {
-                stop_flag,
+                name,
+                id,
+                stop_tx,
                 worker: Some(worker),
-                path,
             }),
             Ok(Err(e)) => {
                 let _ = worker.join();
                 Err(e)
             }
             Err(_) => {
-                // Worker never reported — signal it to stop and bail.
-                stop_flag.store(true, Ordering::Relaxed);
-                Err("Capture worker did not initialise in time.".to_string())
+                let _ = stop_tx.send(());
+                Err("Capture device did not start in time.".to_string())
             }
         }
     }
+}
 
-    /// Stop and finalise the WAV. Returns the number of 16 kHz samples written.
-    /// Cannot hang: the worker's recv is timed, so it observes the stop flag
-    /// within ~200 ms even on a totally silent stream.
-    pub fn stop(mut self) -> Result<u64, String> {
-        self.stop_flag.store(true, Ordering::Relaxed);
-        let handle = self
-            .worker
-            .take()
-            .ok_or_else(|| "Capture already stopped.".to_string())?;
-        handle
-            .join()
-            .map_err(|_| "Capture worker panicked.".to_string())?
+impl Source for CpalSource {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn id(&self) -> Option<String> {
+        self.id.clone()
+    }
+    fn stop(mut self: Box<Self>) {
+        let _ = self.stop_tx.send(());
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
     }
 }
 
-impl Drop for StreamCapture {
+impl Drop for CpalSource {
     fn drop(&mut self) {
-        // If dropped without stop() (e.g. an error path), signal the worker so
-        // it exits within ~200 ms and finalises the file. Not joined here to
-        // keep drops non-blocking.
-        self.stop_flag.store(true, Ordering::Relaxed);
+        let _ = self.stop_tx.send(());
     }
 }
 
 fn build_stream_for(
     device: &Device,
     config: &cpal::SupportedStreamConfig,
-    channels: usize,
-    tx: mpsc::SyncSender<Vec<f32>>,
-    pool: mpsc::Receiver<Vec<f32>>,
+    link: SourceLink,
 ) -> Result<cpal::Stream, cpal::BuildStreamError> {
     match config.sample_format() {
-        cpal::SampleFormat::F32 => build_typed::<f32>(device, config, channels, tx, pool),
-        cpal::SampleFormat::I16 => build_typed::<i16>(device, config, channels, tx, pool),
-        cpal::SampleFormat::I32 => build_typed::<i32>(device, config, channels, tx, pool),
-        cpal::SampleFormat::U8 => build_typed::<u8>(device, config, channels, tx, pool),
-        cpal::SampleFormat::I8 => build_typed::<i8>(device, config, channels, tx, pool),
+        cpal::SampleFormat::F32 => build_typed::<f32>(device, config, link),
+        cpal::SampleFormat::I16 => build_typed::<i16>(device, config, link),
+        cpal::SampleFormat::I32 => build_typed::<i32>(device, config, link),
+        cpal::SampleFormat::U8 => build_typed::<u8>(device, config, link),
+        cpal::SampleFormat::I8 => build_typed::<i8>(device, config, link),
         _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
     }
 }
@@ -753,49 +573,33 @@ fn build_stream_for(
 fn build_typed<T>(
     device: &Device,
     config: &cpal::SupportedStreamConfig,
-    channels: usize,
-    tx: mpsc::SyncSender<Vec<f32>>,
-    pool: mpsc::Receiver<Vec<f32>>,
+    mut link: SourceLink,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
     T: Sample + SizedSample + Send + 'static,
     f32: cpal::FromSample<T>,
 {
-    // Overrun accounting (v1.13.3): if the bounded channel is full we drop the
-    // frame here in the device callback — never block the audio thread.
-    let mut overruns: u64 = 0;
+    let channels = config.channels() as usize;
+    let rate = config.sample_rate().0;
+    let reporter = link.reporter();
+    // The audio callback: a recycled buffer, a downmix, a non-blocking send.
+    // No allocation once the pool has warmed up (v1.13.4).
     let cb = move |data: &[T], _: &cpal::InputCallbackInfo| {
-        // v1.13.4: reuse a recycled buffer from the worker when one is
-        // available; only the first few callbacks ever allocate.
-        let mut mono = pool.try_recv().unwrap_or_default();
-        mono.clear();
-        if channels == 1 {
-            mono.extend(data.iter().map(|&s| s.to_sample::<f32>()));
-        } else {
-            mono.extend(data.chunks_exact(channels).map(|frame| {
-                frame.iter().map(|&s| s.to_sample::<f32>()).sum::<f32>() / channels as f32
-            }));
-        }
-        match tx.try_send(mono) {
-            Ok(()) => {}
-            Err(mpsc::TrySendError::Full(_)) => {
-                overruns += 1;
-                if overruns == 1 || overruns % 512 == 0 {
-                    log::warn!(
-                        "Meeting capture: writer back-pressure — {overruns} frame(s) dropped so far"
-                    );
-                }
-            }
-            // Worker exited (stop or abort); the stream is about to be dropped.
-            Err(mpsc::TrySendError::Disconnected(_)) => {}
+        let mut mono = link.buffer();
+        downmix_into(data, channels, |s| s.to_sample::<f32>(), &mut mono);
+        link.send(rate, mono);
+    };
+    // Kōrero 1.58 (D2): an unplugged device is reported, so the meeting falls
+    // back to the default device instead of recording silence.
+    let on_error = move |e: cpal::StreamError| {
+        log::error!("Meeting capture stream error: {e}");
+        let gone = matches!(e, cpal::StreamError::DeviceNotAvailable)
+            || e.to_string().to_ascii_uppercase().contains("88890004");
+        if gone {
+            reporter.lost(e.to_string());
         }
     };
-    device.build_input_stream(
-        &config.clone().into(),
-        cb,
-        |e| log::error!("Meeting capture stream error: {e}"),
-        None,
-    )
+    device.build_input_stream(&config.clone().into(), cb, on_error, None)
 }
 
 /// Kōrero 1.57 (security scan, 11 Dec 2026): a recording file is created

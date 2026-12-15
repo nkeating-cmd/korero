@@ -83,6 +83,32 @@ impl FrameResampler {
         }
     }
 
+    /// Kōrero 1.58: like `finish`, but adds no padding. Only the output that
+    /// matches real input is emitted, and the last frame may be short. A
+    /// meeting uses this when it changes device, so the recording does not
+    /// gain zeros that the clock did not pass (`finish` pads to a whole chunk
+    /// and a whole frame).
+    pub fn flush_exact(&mut self, mut emit: impl FnMut(&[f32])) {
+        if let Some(ref mut resampler) = self.resampler {
+            let real = self.in_buf.len();
+            if real > 0 {
+                let ratio = resampler.output_frames_max() as f64 / self.chunk_in as f64;
+                let keep = ((real as f64) * ratio).round() as usize;
+                self.in_buf.resize(self.chunk_in, 0.0);
+                if let Ok(out) = resampler.process(&[&self.in_buf[..]], None) {
+                    let keep = keep.min(out[0].len());
+                    let data = out[0][..keep].to_vec();
+                    self.emit_frames(&data, &mut emit);
+                }
+                self.in_buf.clear();
+            }
+        }
+        if !self.pending.is_empty() {
+            emit(&self.pending);
+            self.pending.clear();
+        }
+    }
+
     fn emit_frames(&mut self, mut data: &[f32], emit: &mut impl FnMut(&[f32])) {
         while !data.is_empty() {
             let space = self.frame_samples - self.pending.len();

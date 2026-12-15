@@ -1,0 +1,1079 @@
+//! Kōrero 1.58 (D1/D2): each side of a meeting is a long-lived Sink fed by a
+//! replaceable Source.
+//!
+//! Up to 1.57 each side was one thread that owned the device, the resampler,
+//! the segmenter and the WAV together, so the device could not change without
+//! ending the recording. Worse, the WAV only grew when the device delivered
+//! audio. WASAPI loopback delivers nothing while Windows plays nothing, so the
+//! Others recording came out shorter than the meeting, and everything after a
+//! quiet stretch landed earlier than it was said, out of step with You.
+//!
+//! Now:
+//! * A `Source` (a cpal callback or the WASAPI poll loop) only moves mono f32
+//!   chunks, tagged with its generation and sample rate, into the Sink's
+//!   bounded channel. Its buffers come from its own pool, so the audio
+//!   callback does not allocate once warmed up.
+//! * The `Sink` owns the WAV, resampler, segmenter, level meter and sample
+//!   count for the whole meeting. Whenever the WAV falls behind the recording
+//!   clock (wall time minus pauses) it writes silence up to the clock, and
+//!   that silence goes through the segmenter too, so a segment's `start_ms`
+//!   is its offset in the WAV and both sides stay aligned.
+//! * Changing device opens the new Source first, then makes its generation
+//!   the active one, then stops the old Source. Chunks from any other
+//!   generation are dropped, so two devices never overlap in the file, and a
+//!   device that fails to open leaves the old one recording.
+
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Emitter};
+
+use crate::audio_toolkit::audio::FrameResampler;
+use crate::meeting_capture::{
+    build_meeting_vad, create_wav, LevelEvent, SegmentSender, Segmenter, FLUSH_ERROR_WEIGHT,
+    FLUSH_EVERY_SAMPLES, LEVEL_EVERY, MAX_WRITE_ERRORS,
+};
+
+pub(crate) const TARGET_RATE: u32 = 16_000;
+const FRAME_SAMPLES: usize = 480;
+const FRAME_DUR: Duration = Duration::from_millis(30);
+/// Bounded chunk channel: ~256 device callbacks, about 2.5 s at WASAPI's
+/// usual 10 ms. A stalled writer drops chunks (counted, logged) instead of
+/// growing RAM without limit.
+const CHANNEL_CAPACITY: usize = 256;
+/// Write silence once the WAV is this far behind the recording clock. Well
+/// above the jitter of a device that is delivering (tens of ms), so a working
+/// microphone is never padded.
+pub(crate) const PAD_BEHIND_SAMPLES: u64 = TARGET_RATE as u64 / 4; // 250 ms
+/// At most this much silence per pass, so the loop stays responsive.
+const PAD_STEP_SAMPLES: u64 = TARGET_RATE as u64 * 5;
+/// A device that sent nothing for longer than this was silent, not late.
+const GAP_SAMPLES: u64 = TARGET_RATE as u64 / 10; // 100 ms
+const SINK_POLL: Duration = Duration::from_millis(100);
+
+// ---------------------------------------------------------------------------
+// Clock
+// ---------------------------------------------------------------------------
+
+/// Monotonic time, injectable so the alignment rules can be tested without
+/// hardware or sleeping.
+pub(crate) trait Clock: Send + Sync {
+    fn now(&self) -> Duration;
+}
+
+pub(crate) struct SystemClock(Instant);
+
+impl SystemClock {
+    pub(crate) fn new() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Clock for SystemClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+#[derive(Default)]
+struct PauseState {
+    total: Duration,
+    since: Option<Duration>,
+}
+
+/// The meeting's recording clock: wall time since start, minus time paused.
+/// The UI's elapsed time and both Sinks' padding read this one clock.
+pub(crate) struct RecordingClock {
+    clock: Arc<dyn Clock>,
+    start: Duration,
+    paused: AtomicBool,
+    state: Mutex<PauseState>,
+}
+
+impl RecordingClock {
+    pub(crate) fn new(clock: Arc<dyn Clock>) -> Self {
+        let start = clock.now();
+        Self {
+            clock,
+            start,
+            paused: AtomicBool::new(false),
+            state: Mutex::new(PauseState::default()),
+        }
+    }
+
+    pub(crate) fn system() -> Self {
+        Self::new(Arc::new(SystemClock::new()))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PauseState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn elapsed(&self) -> Duration {
+        let now = self.clock.now();
+        let s = self.lock();
+        let ongoing = s.since.map(|t| now.saturating_sub(t)).unwrap_or_default();
+        now.saturating_sub(self.start)
+            .saturating_sub(s.total + ongoing)
+    }
+
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn pause(&self) {
+        let mut s = self.lock();
+        if s.since.is_none() {
+            s.since = Some(self.clock.now());
+        }
+        self.paused.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn resume(&self) {
+        let mut s = self.lock();
+        if let Some(t) = s.since.take() {
+            s.total += self.clock.now().saturating_sub(t);
+        }
+        self.paused.store(false, Ordering::Relaxed);
+    }
+
+    /// The recording clock in 16 kHz samples.
+    pub(crate) fn target_samples(&self) -> u64 {
+        (self.elapsed().as_micros() * TARGET_RATE as u128 / 1_000_000) as u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Source side
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    You,
+    Others,
+}
+
+impl Side {
+    pub(crate) fn tag(self) -> &'static str {
+        match self {
+            Side::You => "you",
+            Side::Others => "others",
+        }
+    }
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        match s {
+            "you" => Some(Side::You),
+            "others" => Some(Side::Others),
+            _ => None,
+        }
+    }
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Side::You => 0,
+            Side::Others => 1,
+        }
+    }
+}
+
+/// One block of mono audio from a Source, at the device's own rate.
+pub(crate) struct Chunk {
+    gen: u64,
+    rate: u32,
+    samples: Vec<f32>,
+    /// The Source's buffer pool: the Sink hands the Vec back for reuse.
+    home: mpsc::Sender<Vec<f32>>,
+}
+
+pub(crate) enum SinkMsg {
+    Chunk(Chunk),
+    /// Answer with the counts once everything sent before it is written.
+    Barrier(mpsc::Sender<SinkCounts>),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SinkCounts {
+    /// 16 kHz samples in the WAV, silence padding included.
+    pub(crate) written: u64,
+    /// Of those, samples a device actually delivered.
+    pub(crate) real: u64,
+}
+
+/// What the device watcher reacts to (D2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DeviceEvent {
+    /// A Source's device went away (unplugged, invalidated).
+    Lost {
+        side: Side,
+        gen: u64,
+        error: String,
+    },
+    /// Windows' default output (eRender, eConsole) changed to this endpoint.
+    DefaultOutput(Option<String>),
+    Stop,
+}
+
+/// Lets a Source say its device is gone. Reports once.
+#[derive(Clone)]
+pub(crate) struct LostReporter {
+    side: Side,
+    gen: u64,
+    tx: mpsc::Sender<DeviceEvent>,
+    sent: Arc<AtomicBool>,
+}
+
+impl LostReporter {
+    pub(crate) fn lost(&self, error: String) {
+        if !self.sent.swap(true, Ordering::Relaxed) {
+            log::warn!("Meeting {} device lost: {error}", self.side.tag());
+            let _ = self.tx.send(DeviceEvent::Lost {
+                side: self.side,
+                gen: self.gen,
+                error,
+            });
+        }
+    }
+}
+
+/// A Source's end of the Sink's channel, with its own buffer pool.
+pub(crate) struct SourceLink {
+    gen: u64,
+    tx: mpsc::SyncSender<SinkMsg>,
+    pool_tx: mpsc::Sender<Vec<f32>>,
+    pool_rx: mpsc::Receiver<Vec<f32>>,
+    reporter: LostReporter,
+    overruns: u64,
+}
+
+impl SourceLink {
+    /// An empty buffer, recycled when one is available.
+    pub(crate) fn buffer(&mut self) -> Vec<f32> {
+        let mut b = self.pool_rx.try_recv().unwrap_or_default();
+        b.clear();
+        b
+    }
+
+    /// Hand a chunk to the Sink without blocking (safe on an audio thread).
+    pub(crate) fn send(&mut self, rate: u32, samples: Vec<f32>) {
+        let chunk = Chunk {
+            gen: self.gen,
+            rate,
+            samples,
+            home: self.pool_tx.clone(),
+        };
+        match self.tx.try_send(SinkMsg::Chunk(chunk)) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.overruns += 1;
+                if self.overruns == 1 || self.overruns % 512 == 0 {
+                    log::warn!(
+                        "Meeting capture: writer back-pressure, {} chunk(s) dropped so far",
+                        self.overruns
+                    );
+                }
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {}
+        }
+    }
+
+    pub(crate) fn reporter(&self) -> LostReporter {
+        self.reporter.clone()
+    }
+}
+
+/// Mix interleaved frames down to mono f32, appending to `out`.
+pub(crate) fn downmix_into<T: Copy>(
+    data: &[T],
+    channels: usize,
+    conv: impl Fn(T) -> f32,
+    out: &mut Vec<f32>,
+) {
+    if channels <= 1 {
+        out.extend(data.iter().map(|&s| conv(s)));
+    } else {
+        out.extend(
+            data.chunks_exact(channels)
+                .map(|f| f.iter().map(|&s| conv(s)).sum::<f32>() / channels as f32),
+        );
+    }
+}
+
+/// A device delivering audio into a Sink. Stopping releases the device.
+pub(crate) trait Source: Send {
+    fn name(&self) -> String;
+    /// The Windows endpoint ID, when known.
+    fn id(&self) -> Option<String>;
+    fn stop(self: Box<Self>);
+}
+
+/// Which device a side should record from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Want {
+    /// You: the dictation microphone (else Windows' default input).
+    /// Others: follow Windows' default output.
+    Default,
+    Device {
+        id: String,
+        name: String,
+    },
+}
+
+/// Opens Sources. The real one talks to cpal and WASAPI
+/// (`meeting_devices::DeviceOpener`); tests use a fake.
+pub(crate) trait Opener: Send + Sync {
+    fn open(&self, side: Side, want: &Want, link: SourceLink) -> Result<Box<dyn Source>, String>;
+    /// The Windows default endpoint for this side right now.
+    fn default_id(&self, side: Side) -> Option<String>;
+}
+
+// ---------------------------------------------------------------------------
+// Sink
+// ---------------------------------------------------------------------------
+
+struct Out {
+    writer: hound::WavWriter<BufWriter<File>>,
+    segmenter: Option<Segmenter>,
+    counts: SinkCounts,
+    write_errors: u64,
+    last_flush: u64,
+    window_peak: f32,
+}
+
+impl Out {
+    fn frame(&mut self, frame: &[f32], real: bool) {
+        if let Some(seg) = self.segmenter.as_mut() {
+            if real {
+                seg.push(frame);
+            } else {
+                seg.push_padding(frame);
+            }
+        }
+        for &s in frame {
+            let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            if self.writer.write_sample(v).is_err() {
+                self.write_errors += 1;
+            } else {
+                self.counts.written += 1;
+                if real {
+                    self.counts.real += 1;
+                }
+            }
+        }
+    }
+
+    fn pad(&mut self, mut n: u64) {
+        let zeros = [0.0f32; FRAME_SAMPLES];
+        while n > 0 {
+            let k = n.min(FRAME_SAMPLES as u64) as usize;
+            self.frame(&zeros[..k], false);
+            n -= k as u64;
+        }
+    }
+
+    fn maybe_flush(&mut self) {
+        if self.counts.written.saturating_sub(self.last_flush) >= FLUSH_EVERY_SAMPLES {
+            if let Err(e) = self.writer.flush() {
+                log::warn!("Meeting WAV flush failed: {e}");
+                self.write_errors += FLUSH_ERROR_WEIGHT;
+            }
+            self.last_flush = self.counts.written;
+        }
+    }
+}
+
+/// Everything a Sink does, without the thread: tests drive it through the
+/// same messages.
+struct SinkCore {
+    clock: Arc<RecordingClock>,
+    active_gen: Arc<AtomicU64>,
+    cur_gen: u64,
+    resampler: Option<(u32, FrameResampler)>,
+    /// Recording clock (16 kHz samples) when the last chunk arrived.
+    last_chunk_at: Option<u64>,
+    out: Out,
+}
+
+impl SinkCore {
+    /// A new generation became active: close out the old device's audio.
+    fn sync_gen(&mut self) {
+        let active = self.active_gen.load(Ordering::SeqCst);
+        if active != self.cur_gen {
+            self.flush_resampler();
+            if let Some(seg) = self.out.segmenter.as_mut() {
+                seg.flush();
+            }
+            self.cur_gen = active;
+            self.last_chunk_at = None;
+        }
+    }
+
+    fn flush_resampler(&mut self) {
+        if let Some((_, mut rs)) = self.resampler.take() {
+            let out = &mut self.out;
+            rs.flush_exact(|f| out.frame(f, true));
+        }
+    }
+
+    fn on_chunk(&mut self, c: Chunk) {
+        self.sync_gen();
+        let Chunk {
+            gen,
+            rate,
+            mut samples,
+            home,
+        } = c;
+        // Paused audio is dropped (v1.19.0): never written, never segmented.
+        if gen == self.cur_gen && rate > 0 && !samples.is_empty() && !self.clock.is_paused() {
+            for &s in &samples {
+                let a = s.abs();
+                if a > self.out.window_peak {
+                    self.out.window_peak = a;
+                }
+            }
+            // A device that was silent (loopback sends nothing while Windows
+            // plays nothing) or has just started: put this chunk where the
+            // clock says it belongs, after the old device's tail.
+            let now = self.clock.target_samples();
+            if self
+                .last_chunk_at
+                .is_none_or(|t| now.saturating_sub(t) > GAP_SAMPLES)
+            {
+                self.flush_resampler();
+                let len = samples.len() as u64 * TARGET_RATE as u64 / rate as u64;
+                let at = now.saturating_sub(len);
+                if at > self.out.counts.written {
+                    self.out.pad(at - self.out.counts.written);
+                }
+            }
+            self.last_chunk_at = Some(now);
+            if self.resampler.as_ref().map(|(r, _)| *r) != Some(rate) {
+                self.flush_resampler();
+                self.resampler = Some((
+                    rate,
+                    FrameResampler::new(rate as usize, TARGET_RATE as usize, FRAME_DUR),
+                ));
+            }
+            let out = &mut self.out;
+            if let Some((_, rs)) = self.resampler.as_mut() {
+                rs.push(&samples, |f| out.frame(f, true));
+            }
+        }
+        samples.clear();
+        let _ = home.send(samples);
+    }
+
+    /// Write silence up to the recording clock when the device has fallen
+    /// more than `behind` samples short of it (a silent loopback, a device
+    /// change, a device that is gone).
+    fn catch_up(&mut self, behind: u64) {
+        self.sync_gen();
+        let target = self.clock.target_samples();
+        let written = self.out.counts.written;
+        if target > written + behind {
+            self.out.pad((target - written).min(PAD_STEP_SAMPLES));
+        }
+        self.out.maybe_flush();
+    }
+
+    fn handle(&mut self, msg: SinkMsg) {
+        match msg {
+            SinkMsg::Chunk(c) => self.on_chunk(c),
+            SinkMsg::Barrier(reply) => {
+                self.catch_up(PAD_BEHIND_SAMPLES);
+                let _ = reply.send(self.out.counts);
+            }
+        }
+    }
+
+    /// End of the meeting: the last audio, silence up to the clock, the last
+    /// segment, and a finalised WAV.
+    fn finish(mut self) -> Result<SinkCounts, String> {
+        self.sync_gen();
+        self.flush_resampler();
+        loop {
+            let target = self.clock.target_samples();
+            if target <= self.out.counts.written || self.out.write_errors > MAX_WRITE_ERRORS {
+                break;
+            }
+            let before = self.out.counts.written;
+            self.out.pad(target - before);
+            if self.out.counts.written == before {
+                break;
+            }
+        }
+        if let Some(seg) = self.out.segmenter.as_mut() {
+            seg.finish();
+        }
+        let counts = self.out.counts;
+        drop(self.out.segmenter.take());
+        self.out
+            .writer
+            .finalize()
+            .map_err(|e| format!("Failed to finalise meeting WAV: {e}"))?;
+        Ok(counts)
+    }
+}
+
+/// The long-lived writer for one side of a meeting.
+pub(crate) struct Sink {
+    tx: mpsc::SyncSender<SinkMsg>,
+    active_gen: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<Result<SinkCounts, String>>>,
+    pub(crate) path: PathBuf,
+}
+
+impl Sink {
+    /// Create the WAV at `path` (16 kHz mono, created new) and start the
+    /// writer thread. `segments`: ship live speech segments. `live_stats`:
+    /// count towards the meeting's health checks (the real meeting only).
+    pub(crate) fn start(
+        side: Side,
+        path: PathBuf,
+        clock: Arc<RecordingClock>,
+        segments: Option<SegmentSender>,
+        app: Option<AppHandle>,
+        live_stats: bool,
+    ) -> Result<Self, String> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: TARGET_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let writer = create_wav(&path, spec)
+            .map_err(|e| format!("Failed to create {}: {e}", path.display()))?;
+        let (tx, rx) = mpsc::sync_channel::<SinkMsg>(CHANNEL_CAPACITY);
+        let active_gen = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let core_gen = active_gen.clone();
+        let stop_w = stop.clone();
+        let wpath = path.clone();
+        let worker = std::thread::Builder::new()
+            .name(format!("meeting-sink-{}", side.tag()))
+            .spawn(move || {
+                // The VAD is built on this thread (v1.19.0).
+                let segmenter = segments.map(|tx| {
+                    let seg =
+                        Segmenter::new(side.tag(), tx, build_meeting_vad(app.as_ref(), side.tag()));
+                    if live_stats {
+                        seg.with_live_stats()
+                    } else {
+                        seg
+                    }
+                });
+                let core = SinkCore {
+                    clock,
+                    active_gen: core_gen,
+                    cur_gen: 0,
+                    resampler: None,
+                    last_chunk_at: None,
+                    out: Out {
+                        writer,
+                        segmenter,
+                        counts: SinkCounts::default(),
+                        write_errors: 0,
+                        last_flush: 0,
+                        window_peak: 0.0,
+                    },
+                };
+                run_sink(core, rx, stop_w, app, side, wpath)
+            })
+            .map_err(|e| format!("Could not start the meeting writer: {e}"))?;
+        Ok(Self {
+            tx,
+            active_gen,
+            stop,
+            worker: Some(worker),
+            path,
+        })
+    }
+
+    pub(crate) fn link(
+        &self,
+        side: Side,
+        gen: u64,
+        events: mpsc::Sender<DeviceEvent>,
+    ) -> SourceLink {
+        let (pool_tx, pool_rx) = mpsc::channel();
+        SourceLink {
+            gen,
+            tx: self.tx.clone(),
+            pool_tx,
+            pool_rx,
+            reporter: LostReporter {
+                side,
+                gen,
+                tx: events,
+                sent: Arc::new(AtomicBool::new(false)),
+            },
+            overruns: 0,
+        }
+    }
+
+    pub(crate) fn activate(&self, gen: u64) {
+        self.active_gen.store(gen, Ordering::SeqCst);
+    }
+
+    /// Counts after everything sent so far is written (and padding applied).
+    pub(crate) fn barrier(&self) -> Option<SinkCounts> {
+        let (t, r) = mpsc::channel();
+        self.tx.send(SinkMsg::Barrier(t)).ok()?;
+        r.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
+    pub(crate) fn stop(mut self) -> Result<SinkCounts, String> {
+        self.stop.store(true, Ordering::Relaxed);
+        let h = self
+            .worker
+            .take()
+            .ok_or_else(|| "Capture already stopped.".to_string())?;
+        h.join()
+            .map_err(|_| "Meeting writer panicked.".to_string())?
+    }
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn run_sink(
+    mut core: SinkCore,
+    rx: mpsc::Receiver<SinkMsg>,
+    stop: Arc<AtomicBool>,
+    app: Option<AppHandle>,
+    side: Side,
+    path: PathBuf,
+) -> Result<SinkCounts, String> {
+    let mut last_emit = Instant::now();
+    let mut abort: Option<String> = None;
+    loop {
+        match rx.recv_timeout(SINK_POLL) {
+            Ok(m) => core.handle(m),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        core.catch_up(PAD_BEHIND_SAMPLES);
+
+        // Live meter: the level of real audio, and how much real audio the
+        // device has delivered (padding is not "captured").
+        if let Some(app) = &app {
+            if last_emit.elapsed() >= LEVEL_EVERY {
+                let _ = app.emit(
+                    "meeting-level",
+                    LevelEvent {
+                        source: side.tag(),
+                        level: core.out.window_peak,
+                        written: core.out.counts.real,
+                    },
+                );
+                core.out.window_peak = 0.0;
+                last_emit = Instant::now();
+            }
+        }
+
+        if core.out.write_errors > MAX_WRITE_ERRORS {
+            abort = Some(format!(
+                "Recording to {} is failing (disk full or unwritable). \
+                 Audio captured before the failure has been kept.",
+                path.display()
+            ));
+            break;
+        }
+
+        if stop.load(Ordering::Relaxed) {
+            while let Ok(m) = rx.try_recv() {
+                core.handle(m);
+            }
+            break;
+        }
+    }
+
+    if let Some(msg) = abort {
+        let counts = core.out.counts;
+        drop(core.out.segmenter.take());
+        let _ = core.out.writer.finalize();
+        log::error!("Meeting capture aborted: {msg}");
+        if let Some(app) = &app {
+            let _ = app.emit("meeting-capture-error", msg.clone());
+        }
+        let _ = counts;
+        return Err(msg);
+    }
+    core.finish()
+}
+
+// ---------------------------------------------------------------------------
+// One side: a Sink and its current Source
+// ---------------------------------------------------------------------------
+
+pub(crate) struct SideCapture {
+    side: Side,
+    sink: Sink,
+    source: Option<Box<dyn Source>>,
+    gen: u64,
+    want: Want,
+    events: mpsc::Sender<DeviceEvent>,
+}
+
+impl SideCapture {
+    /// Open `want` on a fresh Sink. On failure the Sink is stopped and its
+    /// empty WAV removed.
+    pub(crate) fn start(
+        side: Side,
+        sink: Sink,
+        opener: &dyn Opener,
+        want: Want,
+        events: mpsc::Sender<DeviceEvent>,
+    ) -> Result<Self, String> {
+        let mut sc = Self {
+            side,
+            sink,
+            source: None,
+            gen: 0,
+            want: want.clone(),
+            events,
+        };
+        match sc.switch(opener, want) {
+            Ok(()) => Ok(sc),
+            Err(e) => {
+                let path = sc.sink.path.clone();
+                let _ = sc.stop();
+                let _ = std::fs::remove_file(&path);
+                Err(e)
+            }
+        }
+    }
+
+    /// Record from `want` instead. The new device is opened first: if that
+    /// fails, the old one keeps recording and the error is returned.
+    pub(crate) fn switch(&mut self, opener: &dyn Opener, want: Want) -> Result<(), String> {
+        let gen = self.gen + 1;
+        let link = self.sink.link(self.side, gen, self.events.clone());
+        if self.source.is_none() {
+            // Nothing to overlap with: take the first chunk too.
+            self.sink.activate(gen);
+        }
+        let fresh = opener.open(self.side, &want, link)?;
+        self.gen = gen;
+        self.sink.activate(gen);
+        if let Some(old) = self.source.replace(fresh) {
+            old.stop();
+        }
+        self.want = want;
+        Ok(())
+    }
+
+    pub(crate) fn side(&self) -> Side {
+        self.side
+    }
+    pub(crate) fn name(&self) -> String {
+        self.source.as_ref().map(|s| s.name()).unwrap_or_default()
+    }
+    pub(crate) fn device_id(&self) -> Option<String> {
+        self.source.as_ref().and_then(|s| s.id())
+    }
+    pub(crate) fn want(&self) -> &Want {
+        &self.want
+    }
+    pub(crate) fn gen(&self) -> u64 {
+        self.gen
+    }
+    pub(crate) fn path(&self) -> &PathBuf {
+        &self.sink.path
+    }
+    pub(crate) fn counts(&self) -> Option<SinkCounts> {
+        self.sink.barrier()
+    }
+
+    pub(crate) fn stop(mut self) -> Result<SinkCounts, String> {
+        if let Some(s) = self.source.take() {
+            s.stop();
+        }
+        let Self { sink, .. } = self;
+        sink.stop()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::meeting_capture::LiveSegment;
+
+    pub(crate) struct ManualClock(Mutex<Duration>);
+
+    impl ManualClock {
+        pub(crate) fn new() -> Arc<Self> {
+            Arc::new(Self(Mutex::new(Duration::ZERO)))
+        }
+        pub(crate) fn advance(&self, d: Duration) {
+            *self.0.lock().unwrap() += d;
+        }
+    }
+
+    impl Clock for ManualClock {
+        fn now(&self) -> Duration {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    /// A pretend device. The test calls `feed`, as a device callback would.
+    pub(crate) struct FakeDevice {
+        id: String,
+        name: String,
+        rate: u32,
+        channels: usize,
+        level: f32,
+        link: Mutex<Option<SourceLink>>,
+    }
+
+    impl FakeDevice {
+        fn new(id: &str, rate: u32, channels: usize, level: f32) -> Arc<Self> {
+            Arc::new(Self {
+                id: id.into(),
+                name: format!("{id} device"),
+                rate,
+                channels,
+                level,
+                link: Mutex::new(None),
+            })
+        }
+        /// Deliver `ms` of audio (interleaved, downmixed like the real ones).
+        fn feed(&self, ms: u64) {
+            if let Some(link) = self.link.lock().unwrap().as_mut() {
+                let frames = (self.rate as u64 * ms / 1000) as usize;
+                let interleaved = vec![self.level; frames * self.channels];
+                let mut buf = link.buffer();
+                downmix_into(&interleaved, self.channels, |s| s, &mut buf);
+                link.send(self.rate, buf);
+            }
+        }
+        fn open(&self) -> bool {
+            self.link.lock().unwrap().is_some()
+        }
+        fn unplug(&self) {
+            if let Some(link) = self.link.lock().unwrap().take() {
+                link.reporter()
+                    .lost("Windows returned an error: 0x88890004".into());
+            }
+        }
+    }
+
+    struct FakeSource(Arc<FakeDevice>);
+
+    impl Source for FakeSource {
+        fn name(&self) -> String {
+            self.0.name.clone()
+        }
+        fn id(&self) -> Option<String> {
+            Some(self.0.id.clone())
+        }
+        fn stop(self: Box<Self>) {
+            self.0.link.lock().unwrap().take();
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct FakeOpener {
+        devices: Mutex<Vec<Arc<FakeDevice>>>,
+        defaults: Mutex<[String; 2]>,
+        failing: Mutex<Vec<String>>,
+    }
+
+    impl FakeOpener {
+        fn add(&self, d: &Arc<FakeDevice>) {
+            self.devices.lock().unwrap().push(d.clone());
+        }
+        fn set_default(&self, side: Side, id: &str) {
+            self.defaults.lock().unwrap()[side.index()] = id.into();
+        }
+        fn fail(&self, id: &str) {
+            self.failing.lock().unwrap().push(id.into());
+        }
+    }
+
+    impl Opener for FakeOpener {
+        fn open(
+            &self,
+            side: Side,
+            want: &Want,
+            link: SourceLink,
+        ) -> Result<Box<dyn Source>, String> {
+            let id = match want {
+                Want::Default => self.defaults.lock().unwrap()[side.index()].clone(),
+                Want::Device { id, .. } => id.clone(),
+            };
+            if self.failing.lock().unwrap().contains(&id) {
+                return Err(format!("{id} is in use by another app"));
+            }
+            let dev = self
+                .devices
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|d| d.id == id)
+                .cloned()
+                .ok_or_else(|| format!("{id} is not connected"))?;
+            *dev.link.lock().unwrap() = Some(link);
+            Ok(Box::new(FakeSource(dev)))
+        }
+        fn default_id(&self, side: Side) -> Option<String> {
+            Some(self.defaults.lock().unwrap()[side.index()].clone())
+        }
+    }
+
+    fn want(d: &Arc<FakeDevice>) -> Want {
+        Want::Device {
+            id: d.id.clone(),
+            name: d.name.clone(),
+        }
+    }
+
+    fn temp_wav(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("korero-sink-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{tag}.wav"));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    fn read_wav(p: &PathBuf) -> Vec<f32> {
+        let mut r = hound::WavReader::open(p).unwrap();
+        assert_eq!(r.spec().sample_rate, 16_000);
+        assert_eq!(r.spec().channels, 1);
+        r.samples::<i16>()
+            .map(|s| s.unwrap() as f32 / i16::MAX as f32)
+            .collect()
+    }
+
+    struct Rig {
+        clock: Arc<ManualClock>,
+        rec: Arc<RecordingClock>,
+        opener: FakeOpener,
+        events_tx: mpsc::Sender<DeviceEvent>,
+        events_rx: mpsc::Receiver<DeviceEvent>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let clock = ManualClock::new();
+            let rec = Arc::new(RecordingClock::new(clock.clone()));
+            let (events_tx, events_rx) = mpsc::channel();
+            Self {
+                clock,
+                rec,
+                opener: FakeOpener::default(),
+                events_tx,
+                events_rx,
+            }
+        }
+        fn side(
+            &self,
+            side: Side,
+            tag: &str,
+            want: Want,
+            seg: Option<SegmentSender>,
+        ) -> SideCapture {
+            let sink =
+                Sink::start(side, temp_wav(tag), self.rec.clone(), seg, None, false).unwrap();
+            SideCapture::start(side, sink, &self.opener, want, self.events_tx.clone()).unwrap()
+        }
+        /// Let `ms` of wall time pass in 10 ms device callbacks.
+        fn run(&self, ms: u64, devices: &[&Arc<FakeDevice>], sides: &[&SideCapture]) {
+            for step in 0..ms / 10 {
+                self.clock.advance(Duration::from_millis(10));
+                for d in devices {
+                    d.feed(10);
+                }
+                if step % 10 == 9 {
+                    for s in sides {
+                        s.counts().unwrap();
+                    }
+                }
+            }
+            for s in sides {
+                s.counts().unwrap();
+            }
+        }
+    }
+
+    const MS: usize = 16; // samples per ms at 16 kHz
+    const TOL: usize = 50 * MS; // 50 ms
+
+    #[test]
+    fn silent_loopback_keeps_the_others_track_aligned_with_wall_time() {
+        // WASAPI loopback sends NO packets while Windows plays nothing. Before
+        // 1.58 the Others WAV simply stopped growing, so it ended shorter than
+        // the meeting and its later lines were stamped too early.
+        let rig = Rig::new();
+        let mic = FakeDevice::new("mic", 48_000, 1, 0.1);
+        let call = FakeDevice::new("call", 48_000, 2, 0.4);
+        rig.opener.add(&mic);
+        rig.opener.add(&call);
+        let (seg_tx, seg_rx) = mpsc::sync_channel::<LiveSegment>(64);
+        let you = rig.side(Side::You, "drift-you", want(&mic), None);
+        let others = rig.side(Side::Others, "drift-others", want(&call), Some(seg_tx));
+
+        rig.run(2_000, &[&mic, &call], &[&you, &others]); // both sides talk
+        rig.run(3_000, &[&mic], &[&you, &others]); // the call goes quiet: no packets
+                                                   // The file keeps up with the clock during the silence too, so a crash
+                                                   // here still leaves an aligned recording.
+        let mid = others.counts().unwrap().written as usize;
+        assert!(
+            mid.abs_diff(5_000 * MS) <= 300 * MS,
+            "Others had {mid} samples at 5 s"
+        );
+        rig.run(1_000, &[&mic, &call], &[&you, &others]); // the call speaks again
+
+        let (yp, op) = (you.path().clone(), others.path().clone());
+        let yc = you.stop().unwrap();
+        let oc = others.stop().unwrap();
+        let (y, o) = (read_wav(&yp), read_wav(&op));
+        let wall = 6_000 * MS;
+        assert!(
+            y.len().abs_diff(wall) <= TOL,
+            "You is {} samples, wall {wall}",
+            y.len()
+        );
+        assert!(
+            o.len().abs_diff(wall) <= TOL,
+            "Others is {} samples, wall {wall}",
+            o.len()
+        );
+        assert!(
+            o.len().abs_diff(y.len()) <= TOL,
+            "sides differ: {} vs {}",
+            y.len(),
+            o.len()
+        );
+        // The call's last second sits at 5-6 s in the file, not at 2-3 s.
+        assert!(o[3_500 * MS].abs() < 0.01, "silence at 3.5 s");
+        assert!(
+            (o[5_500 * MS] - 0.4).abs() < 0.05,
+            "call audio at 5.5 s: {}",
+            o[5_500 * MS]
+        );
+        assert!(
+            oc.real < oc.written,
+            "padding is not counted as captured audio"
+        );
+        assert!(yc.real > 0);
+        // Segments are stamped with their offset in the WAV.
+        let last = seg_rx
+            .try_iter()
+            .last()
+            .expect("a segment from the last second");
+        let loud_at = last.samples.iter().position(|v| v.abs() > 0.2).unwrap() as u64 / MS as u64;
+        let speech_ms = last.start_ms + loud_at;
+        assert!(
+            speech_ms.abs_diff(5_000) <= 60,
+            "the call's speech is stamped at {speech_ms} ms"
+        );
+    }
+}

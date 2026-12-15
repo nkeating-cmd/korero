@@ -15,7 +15,8 @@ import { create } from "zustand";
 export type { LiveSegment, CaptureWarning, RecorderSnapshot } from "./recorderProtocol";
 import { emit, listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
-import { commands } from "@/bindings";
+import i18n from "i18next";
+import { commands, type MeetingDeviceList } from "@/bindings";
 import { useMeetingJobs } from "./meetingJobsStore";
 import { logActivity } from "./activityStore";
 import { useNav } from "./navStore";
@@ -256,6 +257,11 @@ interface RecorderState extends Omit<RecorderSnapshot, "stopping"> {
   flag: (label?: string) => void;
   setTitle: (title: string) => void;
   refreshDevices: () => Promise<void>;
+  /** 1.58 (D1): the devices a meeting can record from, and its saved choices. */
+  deviceOptions: MeetingDeviceList | null;
+  loadDeviceOptions: () => Promise<void>;
+  /** 1.58 (D1): choose a side's device for meetings (null = its default). */
+  chooseDevice: (side: "you" | "others", id: string | null) => Promise<void>;
   dismissWarning: (at: number) => void;
   clearCaptureError: () => void;
   openCompanion: () => Promise<void>;
@@ -383,6 +389,7 @@ export const useRecorder = create<RecorderState>((set, get) => {
     flags: [],
     warnings: [],
     devices: null,
+    deviceOptions: null,
     captureError: null,
     mode: savedMode(),
     recordingMode: null,
@@ -584,6 +591,28 @@ export const useRecorder = create<RecorderState>((set, get) => {
       }
     },
 
+    loadDeviceOptions: async () => {
+      try {
+        const res = await commands.meetingListDevices();
+        if (res.status === "ok") set({ deviceOptions: res.data });
+      } catch {
+        /* the pickers stay as they were */
+      }
+    },
+
+    chooseDevice: async (side, id) => {
+      try {
+        const res = await commands.meetingSetDevice(side, id);
+        if (res.status !== "ok") {
+          toast.error(i18n.t("meetingDevices.saveFailed", { error: res.error }));
+        }
+      } catch (e) {
+        toast.error(i18n.t("meetingDevices.saveFailed", { error: String(e) }));
+      }
+      await get().loadDeviceOptions();
+      void get().refreshDevices();
+    },
+
     dismissWarning: (at) =>
       set((s) => ({ warnings: s.warnings.filter((w) => w.at !== at) })),
 
@@ -623,7 +652,7 @@ export const useRecorder = create<RecorderState>((set, get) => {
         } else if (systemOk) toast.success(`Call audio OK — ${system_device}`);
         else
           toast.error(
-            `No call audio captured (${system_device}). Kōrero records the DEFAULT output device — if your call plays through a different device (a headset, say), make that the Windows default output, then test again with audio playing.`,
+            i18n.t("meetingDevices.noCallAudio", { name: system_device }),
             { duration: 12000 },
           );
       } catch (e) {

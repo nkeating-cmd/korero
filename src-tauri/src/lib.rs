@@ -21,6 +21,8 @@ mod meeting; // Kōrero (v1.13.0): meeting recorder (mic + system loopback)
 mod meeting_capture; // Kōrero (v1.13.2, Phase A): streaming-to-disk meeting capture
 #[cfg(windows)]
 mod meeting_capture_wasapi; // Kōrero (v1.13.6): native WASAPI loopback for "Others"
+mod meeting_devices; // Kōrero 1.58: meeting device choices (by endpoint ID)
+mod meeting_sink; // Kōrero 1.58: meeting Sink + replaceable Source
 mod doctor; // Kōrero 1.49 (B10): "Check local AI"
 mod denoise; // Kōrero (v1.11.0): optional RNNoise mic denoiser (nnnoiseless)
 mod eval; // Kōrero (v1.40.0): --eval-transcribe entry point (accuracy harness)
@@ -671,6 +673,8 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             // Kōrero fork (v1.13.5): capture diagnostics (meters + device test).
             meeting::meeting_capture_devices,
             meeting::meeting_test_capture,
+            meeting::meeting_list_devices,
+            meeting::meeting_set_device,
             // Kōrero fork (v1.13.6): recording retention / deletion.
             meeting::meeting_delete_recording,
             // Kōrero fork (v1.14.2): restore recording UI after page remount.

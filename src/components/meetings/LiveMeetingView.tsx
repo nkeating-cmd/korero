@@ -22,6 +22,7 @@ import { elapsedOf } from "../../stores/recorderProtocol";
 import { useMeetingJobs } from "../../stores/meetingJobsStore";
 import { LiveMeters } from "./LiveMeters";
 import { MeetingModePicker } from "./MeetingModePicker";
+import { DevicePicker } from "./DevicePicker";
 import { fmtClock } from "./model";
 
 /**
@@ -162,6 +163,7 @@ export const LiveMeetingView: React.FC = () => {
             ? "Kōrero records your microphone only, since everyone is in the room. When you stop, it transcribes the recording again and sorts the lines by speaker. Saved to disk as it goes; everything stays on this computer."
             : "Kōrero records your microphone (You) and the call's audio (Others) as separate files, saved to disk as it goes, so a crash never loses a meeting. Everything stays on this computer."}
         </p>
+        <DevicePicker className="mb-5 max-w-[560px]" room={room} />
         <div className="flex flex-wrap gap-2.5">
           <button
             type="button"

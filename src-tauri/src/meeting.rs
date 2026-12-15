@@ -20,19 +20,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
 
 use crate::audio_toolkit::audio::FrameResampler;
-use crate::audio_toolkit::list_input_devices;
 use crate::meeting_capture::{
-    live_stats, reset_live_stats, LiveSegment, LiveSourceStats, SegmentSender, Segmenter,
-    StreamCapture, SEG_QUIET_RMS,
+    live_stats, reset_live_stats, LiveSegment, LiveSourceStats, Segmenter, SEG_QUIET_RMS,
 };
-#[cfg(windows)]
-use crate::meeting_capture_wasapi::WasapiLoopback;
+use crate::meeting_devices::{meeting_want, DeviceOpener, MeetingDeviceList};
+use crate::meeting_sink::{
+    DeviceEvent, Opener, RecordingClock, Side, SideCapture, Sink, SinkCounts, Want,
+};
 use crate::managers::audio::AudioRecordingManager;
 use crate::managers::transcription::TranscriptionManager;
 
@@ -173,38 +172,29 @@ pub struct RecordingFile {
 }
 
 /// Phase A: both sides stream straight to WAVs on disk (see meeting_capture.rs).
+/// 1.58 (D1): each side is a long-lived Sink with a replaceable Source
+/// (meeting_sink.rs).
 struct ActiveCapture {
-    mic: StreamCapture,
-    system: Option<SystemCapture>,
+    mic: SideCapture,
+    system: Option<SideCapture>,
     /// Phase B (v1.14.0): transcript accumulated live during the meeting.
     live: Arc<LiveTranscript>,
     /// Phase B: the segment-transcription consumer thread; joined on stop
     /// AFTER the capture workers (whose exit closes the segment channel).
     consumer: Option<std::thread::JoinHandle<()>>,
-    /// v1.14.2: when the capture started — lets the UI restore its recording
-    /// state (elapsed clock included) after the page unmounts mid-meeting.
-    started_at: std::time::Instant,
-    /// v1.19.0: shared pause flag — both capture workers read it and drop
-    /// frames while set. The streams stay open (no device re-acquisition).
-    paused: Arc<AtomicBool>,
-    /// v1.19.0: total time spent paused so far, plus the start of the current
-    /// pause (if any). The elapsed clock the UI shows excludes both.
-    paused_total: Duration,
-    paused_since: Option<std::time::Instant>,
+    /// The recording clock: wall time since start minus pauses (v1.19.0).
+    /// The UI's elapsed time reads it, and since 1.58 both Sinks pad their
+    /// WAVs to it, so the WAV length equals it rather than roughly tracking it.
+    /// Paused audio is dropped; the device streams stay open.
+    clock: Arc<RecordingClock>,
 }
 
 impl ActiveCapture {
-    /// Wall-clock since start, minus all paused time (including any pause in
-    /// progress). This is the "recording time" the UI shows and the WAV length
-    /// roughly tracks.
     fn elapsed(&self) -> Duration {
-        let ongoing = self.paused_since.map(|t| t.elapsed()).unwrap_or_default();
-        self.started_at
-            .elapsed()
-            .saturating_sub(self.paused_total + ongoing)
+        self.clock.elapsed()
     }
     fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
+        self.clock.is_paused()
     }
 }
 
@@ -524,75 +514,46 @@ pub(crate) fn clean_segment_text(text: &str, peak_rms: Option<f32>) -> Option<St
     Some(trimmed.to_string())
 }
 
-/// v1.13.6: the "Others" stream can come from two backends — native WASAPI
-/// loopback (preferred; the cpal input-stream-on-output-device approach
-/// proved unreliable on real hardware) or cpal as the fallback.
-enum SystemCapture {
-    Cpal(StreamCapture),
-    #[cfg(windows)]
-    Wasapi(WasapiLoopback),
-}
-
-impl SystemCapture {
-    fn path(&self) -> &PathBuf {
-        match self {
-            SystemCapture::Cpal(c) => &c.path,
-            #[cfg(windows)]
-            SystemCapture::Wasapi(c) => &c.path,
-        }
-    }
-    fn stop(self) -> Result<u64, String> {
-        match self {
-            SystemCapture::Cpal(c) => c.stop(),
-            #[cfg(windows)]
-            SystemCapture::Wasapi(c) => c.stop(),
-        }
-    }
-}
-
-/// Start the system-audio ("Others") capture, preferring native WASAPI
-/// loopback and falling back to cpal. Returns the capture (None if both
-/// backends fail) plus a label naming the backend that ran, which the device
-/// test surfaces so a misbehaving backend is identifiable from the UI.
-fn start_system_capture(
+/// Kōrero 1.58 (D1): start one side of a meeting (or a device test) on the
+/// device chosen for it (meeting_want, the same lookup everywhere). If the
+/// chosen device can't be opened (not connected, in use), the side's default
+/// is tried before giving up; the second value is then true, so the meeting
+/// can say so. The WAV is created new by the Sink and removed again if no
+/// device opens.
+fn start_side(
     app: &AppHandle,
+    opener: &dyn Opener,
+    side: Side,
     path: PathBuf,
-    segments: Option<SegmentSender>,
-    paused: Arc<AtomicBool>,
-) -> (Option<SystemCapture>, &'static str) {
-    #[cfg(windows)]
-    {
-        match WasapiLoopback::start(
+    clock: Arc<RecordingClock>,
+    segments: Option<crate::meeting_capture::SegmentSender>,
+    live_stats: bool,
+    events: std::sync::mpsc::Sender<DeviceEvent>,
+) -> Result<(SideCapture, bool), String> {
+    let want = meeting_want(app, side);
+    let attempt = |want: Want, segments| -> Result<SideCapture, String> {
+        let sink = Sink::start(
+            side,
             path.clone(),
+            clock.clone(),
+            segments,
             Some(app.clone()),
-            "others",
-            segments.clone(),
-            paused.clone(),
-        ) {
-            Ok(c) => return (Some(SystemCapture::Wasapi(c)), "WASAPI"),
-            Err(e) => {
-                log::warn!("Native WASAPI loopback failed ({e}); trying cpal loopback.");
-            }
+            live_stats,
+        )?;
+        SideCapture::start(side, sink, opener, want, events.clone())
+    };
+    match attempt(want.clone(), segments.clone()) {
+        Ok(sc) => Ok((sc, false)),
+        Err(e) if want != Want::Default => {
+            log::warn!(
+                "Meeting {}: the chosen device failed ({e}); using the default instead.",
+                side.tag()
+            );
+            attempt(Want::Default, segments).map(|sc| (sc, true))
         }
-    }
-    let cpal_try = (|| -> Result<StreamCapture, String> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or_else(|| "No output device found".to_string())?;
-        let config = device
-            .default_output_config()
-            .map_err(|e| format!("Output config: {e}"))?;
-        StreamCapture::start(device, config, path, Some(app.clone()), "others", segments, paused)
-    })();
-    match cpal_try {
-        Ok(c) => (Some(SystemCapture::Cpal(c)), "cpal"),
-        Err(e) => {
-            log::warn!("cpal loopback also failed: {e}");
-            (None, "none")
-        }
+        Err(e) => Err(e),
     }
 }
-
 pub struct MeetingRecorder {
     active: Mutex<Option<ActiveCapture>>,
 }
@@ -609,20 +570,6 @@ impl Default for MeetingRecorder {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Resolve the user's selected microphone to a cpal Device, falling back to the
-/// system default (None) if none is configured or it can't be found. Mirrors the
-/// dictation recorder so a meeting captures the SAME mic the user picked —
-/// `open(None)` would silently record the system default, which is the likely
-/// cause of an empty "You" transcript when the selected mic isn't the default.
-fn selected_input_device(app: &AppHandle) -> Option<cpal::Device> {
-    let name = crate::settings::get_settings(app).selected_microphone?;
-    list_input_devices()
-        .ok()?
-        .into_iter()
-        .find(|d| d.name == name)
-        .map(|d| d.device)
 }
 
 /// The app-private default meetings folder (<app-data>\meetings). The
@@ -729,8 +676,8 @@ pub async fn meeting_start_capture(
     // throughout: the WAV on disk remains the source of truth.
     let (seg_tx, seg_rx) = std::sync::mpsc::sync_channel::<LiveSegment>(8);
     let live = Arc::new(LiveTranscript::default());
-    // v1.19.0: one pause flag shared by both capture workers.
-    let paused = Arc::new(AtomicBool::new(false));
+    // v1.19.0 / 1.58: one recording clock (and pause flag) for both sides.
+    let clock = Arc::new(RecordingClock::system());
     // Kōrero (meetings reliability, 2026-09-25): fresh health counters for this
     // meeting, and a flag the consumer reads to know whether a system-audio
     // capture exists at all (it is only known after the consumer starts).
@@ -833,53 +780,63 @@ pub async fn meeting_start_capture(
         })
     };
 
-    // Microphone ("You") — the user's selected mic, else the default input.
-    let mic = (|| -> Result<StreamCapture, String> {
-        let device = match selected_input_device(&app) {
-            Some(d) => d,
-            None => cpal::default_host()
-                .default_input_device()
-                .ok_or_else(|| "No input device found".to_string())?,
-        };
-        let config = device
-            .default_input_config()
-            .map_err(|e| format!("Mic config: {e}"))?;
-        StreamCapture::start(
-            device,
-            config,
-            you_path,
-            Some(app.clone()),
-            "you",
-            Some(seg_tx.clone()),
-            paused.clone(),
-        )
-    })();
+    // 1.58 (D1): each side opens the device chosen for meetings (You: the
+    // dictation microphone unless another was chosen; Others: Windows'
+    // default output unless another was chosen), falling back to the default.
+    // Lost-device reports go nowhere yet: the receiver is dropped.
+    let opener = DeviceOpener::new(Some(app.clone()));
+    let (events, _) = std::sync::mpsc::channel::<DeviceEvent>();
+    let mic = start_side(
+        &app,
+        &opener,
+        Side::You,
+        you_path,
+        clock.clone(),
+        Some(seg_tx.clone()),
+        true,
+        events.clone(),
+    );
     let mic = match mic {
-        Ok(m) => m,
+        Ok((m, _)) => m,
         Err(e) => {
             MEETING_ACTIVE.store(false, Ordering::Relaxed);
-            // seg_tx (and the clone, on the failed worker) drop here, so the
+            // seg_tx (and the clone, on the failed sink) drop here, so the
             // consumer thread exits on its own.
             return Err(format!("Microphone start failed: {e}"));
         }
     };
 
-    // System ("Others") — v1.13.6: native WASAPI loopback first, cpal
-    // fallback. Best-effort: mic-only if both fail. `seg_tx` is MOVED here so
-    // no sender survives outside the capture workers — that's what lets the
-    // consumer exit when the workers finish.
-    let (system, backend) = if room {
+    // System ("Others"): WASAPI loopback (cpal fallback for the default
+    // output). Best-effort: mic-only if it fails. seg_tx is MOVED here so
+    // no sender survives outside the Sinks, which lets the consumer exit
+    // when they finish.
+    let system = if room {
         // No system capture, so drop the last sender here: the consumer exits when
-        // the microphone worker finishes, exactly as before.
+        // the microphone sink finishes, exactly as before.
         drop(seg_tx);
-        (None, "none (in the room)")
+        None
     } else {
-        start_system_capture(&app, others_path, Some(seg_tx), paused.clone())
+        match start_side(
+            &app,
+            &opener,
+            Side::Others,
+            others_path,
+            clock.clone(),
+            Some(seg_tx),
+            true,
+            events,
+        ) {
+            Ok((s, _)) => Some(s),
+            Err(e) => {
+                log::warn!("Meeting: system audio capture failed: {e}");
+                None
+            }
+        }
     };
     let system_captured = system.is_some();
     system_on.store(system_captured, Ordering::Relaxed);
-    if system_captured {
-        log::info!("Meeting system capture started (backend: {backend}).");
+    if let Some(s) = &system {
+        log::info!("Meeting system capture started on {}.", s.name());
     } else if room {
         log::info!("Meeting in the room: recording the microphone only.");
     } else {
@@ -891,10 +848,7 @@ pub async fn meeting_start_capture(
         system,
         live,
         consumer: Some(consumer),
-        started_at: std::time::Instant::now(),
-        paused,
-        paused_total: Duration::ZERO,
-        paused_since: None,
+        clock,
     });
     Ok(system_captured)
 }
@@ -941,16 +895,13 @@ pub async fn meeting_pause(
     crate::commands::require_main_window(&caller)?;
     let mut guard = meeting.active.lock().map_err(|_| "lock poisoned")?;
     let cap = guard.as_mut().ok_or("No meeting is being recorded.")?;
-    if !cap.is_paused() {
-        cap.paused.store(true, Ordering::Relaxed);
-        cap.paused_since = Some(std::time::Instant::now());
-    }
+    cap.clock.pause();
     Ok(true)
 }
 
 /// v1.19.0: resume a paused meeting — capture workers start writing again and
-/// the elapsed clock advances. The time spent paused is folded into
-/// `paused_total` so it is permanently excluded from elapsed. Idempotent.
+/// the elapsed clock advances. The recording clock leaves the time spent
+/// paused out of elapsed (and out of the WAVs) for good. Idempotent.
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_resume(
@@ -960,12 +911,7 @@ pub async fn meeting_resume(
     crate::commands::require_main_window(&caller)?;
     let mut guard = meeting.active.lock().map_err(|_| "lock poisoned")?;
     let cap = guard.as_mut().ok_or("No meeting is being recorded.")?;
-    if cap.is_paused() {
-        cap.paused.store(false, Ordering::Relaxed);
-        if let Some(since) = cap.paused_since.take() {
-            cap.paused_total += since.elapsed();
-        }
-    }
+    cap.clock.resume();
     Ok(false)
 }
 
@@ -996,12 +942,9 @@ pub async fn meeting_stop_capture(
         system,
         live,
         consumer,
-        started_at: _,
-        paused: _,
-        paused_total: _,
-        paused_since: _,
+        clock: _,
     } = capture;
-    let mic_pathbuf = mic.path.clone();
+    let mic_pathbuf = mic.path().clone();
     let sys_pathbuf = system.as_ref().map(|s| s.path().clone());
     // Whether a system-audio capture ran at all (its WAV may still be
     // discarded below as empty — which is itself one of the cases to report).
@@ -1009,14 +952,14 @@ pub async fn meeting_stop_capture(
     let (mic_written, sys_written) = tauri::async_runtime::spawn_blocking(move || {
         let m = mic.stop().unwrap_or_else(|e| {
             log::error!("Mic capture stop failed: {e}");
-            0
+            SinkCounts::default()
         });
         let s = match system {
             Some(sc) => sc.stop().unwrap_or_else(|e| {
                 log::error!("System capture stop failed: {e}");
-                0
+                SinkCounts::default()
             }),
-            None => 0,
+            None => SinkCounts::default(),
         };
         // Phase B: with both workers joined, every segment sender is dropped —
         // the consumer drains what's queued (a few seconds at most) and exits.
@@ -1029,15 +972,17 @@ pub async fn meeting_stop_capture(
     .map_err(|e| format!("Capture stop task failed: {e}"))?;
 
     log::info!(
-        "Meeting stop: mic={} samples (~{}s) streamed to disk, system={} samples (~{}s)",
-        mic_written,
-        mic_written / 16_000,
-        sys_written,
-        sys_written / 16_000,
+        "Meeting stop: mic {} s in the WAV ({} s from the device), system {} s ({} s from the device)",
+        mic_written.written / 16_000,
+        mic_written.real / 16_000,
+        sys_written.written / 16_000,
+        sys_written.real / 16_000,
     );
 
-    // The recording is ALREADY on disk (streamed during capture). Keep non-empty
-    // files; discard empties so they don't clutter the recovery list.
+    // The recording is ALREADY on disk (streamed during capture). Keep files a
+    // device actually delivered audio to; discard the rest (1.58: a WAV can
+    // be all padding now) so they don't clutter the recovery list.
+    let (mic_written, sys_written) = (mic_written.real, sys_written.real);
     let mic_path = keep_or_discard(mic_pathbuf, mic_written);
     let system_path = match sys_pathbuf {
         Some(p) => keep_or_discard(p, sys_written),
@@ -3190,24 +3135,67 @@ pub struct MeetingTestResult {
     pub system_samples: u64,
 }
 
-/// Names of the devices meeting capture would use (mic + default output).
+/// Names of the devices meeting capture uses: the live ones while a meeting
+/// records, otherwise the ones it would open (1.58: the meeting's own
+/// choices, through the same lookup as the meeting and the device test).
 #[tauri::command]
 #[specta::specta]
-pub async fn meeting_capture_devices(app: AppHandle) -> Result<CaptureDevices, String> {
-    let mic = match selected_input_device(&app) {
-        Some(d) => d.name().unwrap_or_else(|_| "Selected microphone".to_string()),
-        None => cpal::default_host()
-            .default_input_device()
-            .and_then(|d| d.name().ok())
-            .unwrap_or_else(|| "Default microphone".to_string()),
-    };
-    let system = cpal::default_host()
-        .default_output_device()
-        .and_then(|d| d.name().ok())
-        .unwrap_or_else(|| "Default output".to_string());
-    Ok(CaptureDevices { mic, system })
+pub async fn meeting_capture_devices(
+    app: AppHandle,
+    meeting: State<'_, Arc<MeetingRecorder>>,
+) -> Result<CaptureDevices, String> {
+    {
+        let guard = meeting.active.lock().map_err(|_| "lock poisoned")?;
+        if let Some(c) = guard.as_ref() {
+            return Ok(CaptureDevices {
+                mic: c.mic.name(),
+                system: c.system.as_ref().map(|s| s.name()).unwrap_or_else(|| {
+                    crate::meeting_devices::describe(&app, Side::Others, &Want::Default)
+                }),
+            });
+        }
+    }
+    let a = app.clone();
+    tauri::async_runtime::spawn_blocking(move || CaptureDevices {
+        mic: crate::meeting_devices::describe(&a, Side::You, &meeting_want(&a, Side::You)),
+        system: crate::meeting_devices::describe(&a, Side::Others, &meeting_want(&a, Side::Others)),
+    })
+    .await
+    .map_err(|e| format!("Device lookup failed: {e}"))
 }
 
+/// Kōrero 1.58 (D1): the microphones and outputs a meeting can record from,
+/// with the meeting's saved choices.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_list_devices(app: AppHandle) -> Result<MeetingDeviceList, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::meeting_devices::device_list(&app))
+        .await
+        .map_err(|e| format!("Device lookup failed: {e}"))
+}
+
+/// Kōrero 1.58 (D1): choose the device a side of the next meeting records
+/// from. side is "you" or "others"; device_id None = the default (You:
+/// the dictation microphone; Others: follow Windows' default output). Only
+/// the meeting choice is stored: the dictation microphone never changes.
+#[tauri::command]
+#[specta::specta]
+pub async fn meeting_set_device(
+    app: AppHandle,
+    side: String,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    let side = Side::parse(&side).ok_or("Unknown side.")?;
+    let choice = tauri::async_runtime::spawn_blocking(move || {
+        crate::meeting_devices::choice_for(side, device_id)
+    })
+    .await
+    .map_err(|e| format!("Device lookup failed: {e}"))??;
+    let mut s = crate::settings::get_settings(&app);
+    crate::settings::apply_meeting_device(&mut s, side == Side::Others, choice);
+    crate::settings::write_settings(&app, s);
+    Ok(())
+}
 /// Run the EXACT meeting capture path against both devices for `secs` seconds
 /// (writing to throwaway WAVs that are deleted afterwards), emitting the same
 /// `meeting-level` events the real recording emits. Lets the user verify mic
@@ -3253,50 +3241,51 @@ async fn run_test_capture(app: &AppHandle, secs: u32, room: bool) -> Result<Meet
     let mic_path = dir.join(format!("test-you-{nonce}.wav"));
     let sys_path = dir.join(format!("test-others-{nonce}.wav"));
 
-    // Microphone — same device resolution as a real meeting.
-    let (mic_device, mic_cap) = {
-        let device = match selected_input_device(app) {
-            Some(d) => d,
-            None => cpal::default_host()
-                .default_input_device()
-                .ok_or_else(|| "No input device found".to_string())?,
-        };
-        let name = device.name().unwrap_or_else(|_| "Microphone".to_string());
-        let config = device
-            .default_input_config()
-            .map_err(|e| format!("Mic config: {e}"))?;
-        let cap = StreamCapture::start(
-            device,
-            config,
-            mic_path.clone(),
-            Some(app.clone()),
-            "you",
-            None, // no live transcription during a device test
-            Arc::new(AtomicBool::new(false)), // device test is never paused
-        )?;
-        (name, cap)
-    };
-
-    // System loopback — same backend selection as a real meeting (v1.13.6:
-    // WASAPI first, cpal fallback); the verdict names the backend that ran.
-    let sys_name = cpal::default_host()
-        .default_output_device()
-        .and_then(|d| d.name().ok())
-        .unwrap_or_else(|| "System audio".to_string());
+    // The same device lookup and capture path as a real meeting (1.58: the
+    // meeting's own device choices, with the same fallback to the default).
+    let clock = Arc::new(RecordingClock::system());
+    let opener = DeviceOpener::new(Some(app.clone()));
+    let (events, _) = std::sync::mpsc::channel::<DeviceEvent>();
+    let (mic_cap, mic_fell_back) = start_side(
+        app,
+        &opener,
+        Side::You,
+        mic_path.clone(),
+        clock.clone(),
+        None, // no live transcription during a device test
+        false,
+        events.clone(),
+    )?;
+    let mut mic_device = mic_cap.name();
+    if mic_fell_back {
+        mic_device = format!("{mic_device} (the chosen microphone didn't open)");
+    }
     // Kōrero 1.45 (review M2): an "In the room" meeting has no call to test.
-    let (sys_cap, backend) = if room {
-        (None, "not tested (in the room)")
+    let sys = if room {
+        None
     } else {
-        start_system_capture(app, sys_path.clone(), None, Arc::new(AtomicBool::new(false)))
+        Some(start_side(
+            app,
+            &opener,
+            Side::Others,
+            sys_path.clone(),
+            clock,
+            None,
+            false,
+            events,
+        ))
     };
-    let system_device = if room {
-        "not used in the room".to_string()
-    } else if sys_cap.is_some() {
-        format!("{sys_name} [{backend}]")
-    } else {
-        format!("{sys_name} — unavailable (both WASAPI and cpal failed; see log)")
+    let (sys_cap, system_device) = match sys {
+        None => (None, "not used in the room".to_string()),
+        Some(Ok((c, fell_back))) => {
+            let mut n = c.name();
+            if fell_back {
+                n = format!("{n} (the chosen output didn't open)");
+            }
+            (Some(c), n)
+        }
+        Some(Err(e)) => (None, format!("unavailable ({e})")),
     };
-
     // Let both streams run for the test window.
     let wait = u64::from(secs);
     tauri::async_runtime::spawn_blocking(move || {
@@ -3306,9 +3295,10 @@ async fn run_test_capture(app: &AppHandle, secs: u32, room: bool) -> Result<Meet
     .map_err(|e| format!("Test wait failed: {e}"))?;
 
     let (mic_samples, system_samples) = tauri::async_runtime::spawn_blocking(move || {
-        let m = mic_cap.stop().unwrap_or(0);
+        // Audio the devices delivered, not the silence the Sinks padded.
+        let m = mic_cap.stop().map(|c| c.real).unwrap_or(0);
         let s = match sys_cap {
-            Some(c) => c.stop().unwrap_or(0),
+            Some(c) => c.stop().map(|c| c.real).unwrap_or(0),
             None => 0,
         };
         (m, s)
