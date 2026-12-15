@@ -27,13 +27,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # path = "src/audio_toolkit/bin/cli.rs"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "~2.6.3", features = [] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 
 [dependencies]
 once_cell = "1"
-tauri = { version = "2.10.2", features = [
+tauri = { version = "~2.11.5", features = [
   "protocol-asset",
   "macos-private-api",
   "tray-icon",
@@ -54,7 +54,6 @@ tauri-plugin-process = "2.3.1"
 # zip feature off (6 Dec 2026, Dependabot #6 critical, #7, #8): it pulled zip 4.6.1, which has no fixed 4.x release.
 # Korero's update artifact is the NSIS setup .exe (createUpdaterArtifacts: true, v2 format), which the updater
 # installs through extract_exe without unzipping; only .zip bundles and Linux .tar.gz AppImages need the feature.
-# 2.12.0 is the newest release that still accepts tauri 2.10 (the cjpais handy-2.10.2 patch).
 tauri-plugin-updater = { version = "2.12", default-features = false, features = ["rustls-tls", "system-proxy"] }
 # Korero (v1.18.1): contextual-routing spike -- direct Win32 calls for the
 # active window title. 0.59 line already in the lock via the Tauri stack.
@@ -217,11 +216,6 @@ gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
 gtk = "0.18"
 # Kōrero (2026-05-17 PM, T2.1): version aligned to base.
 transcribe-rs = { version = "0.3.11", features = ["whisper-vulkan"] }
-
-[patch.crates-io]
-tauri-runtime = { git = "https://github.com/cjpais/tauri.git", branch = "handy-2.10.2" }
-tauri-runtime-wry = { git = "https://github.com/cjpais/tauri.git", branch = "handy-2.10.2" }
-tauri-utils = { git = "https://github.com/cjpais/tauri.git", branch = "handy-2.10.2" }
 
 [dev-dependencies]
 tempfile = "3"
