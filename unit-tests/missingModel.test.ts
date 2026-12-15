@@ -66,7 +66,7 @@ describe("missing Ollama model", () => {
       "utf8",
     );
     expect(health).toContain(
-      "commands\n      .ollamaModelPresent(".replace(
+      "commands\n      .ollamaModelPresent(".replaceAll(
         "\n",
         health.includes("\r\n") ? "\r\n" : "\n",
       ),
