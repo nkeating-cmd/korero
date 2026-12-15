@@ -990,6 +990,18 @@ async ollamaInstall() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Kōrero 1.58: the Today card asks this before a meeting ends, so a model
+ * missing from Ollama shows up there and not as a failed set of notes.
+ */
+async ollamaModelPresent(baseUrl: string, model: string) : Promise<Result<boolean | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ollama_model_present", { baseUrl, model }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async meetingPostProcess(text: string, prompt: string, inParts: boolean | null) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_post_process", { text, prompt, inParts }) };

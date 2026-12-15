@@ -632,6 +632,156 @@ pub async fn ollama_install(window: tauri::Window) -> Result<(), String> {
     }
 }
 
+/// Kōrero 1.58: the chosen model in Ollama's `/api/tags` answer. `None` when
+/// the answer isn't a model list; otherwise the model's size in MB, if listed.
+pub(crate) fn find_in_tags(tags: &serde_json::Value, model: &str) -> Option<Option<u64>> {
+    let list = tags["models"].as_array()?;
+    let want = crate::ollama_chat::normalise_model(model);
+    Some(list.iter().find_map(|m| {
+        let name = m["name"].as_str().or_else(|| m["model"].as_str())?;
+        (crate::ollama_chat::normalise_model(name) == want)
+            .then(|| m["size"].as_u64().unwrap_or(0) / (1024 * 1024))
+    }))
+}
+
+/// Kōrero 1.58: is `model` downloaded in the Ollama at `base_url`? `None`
+/// when Ollama didn't answer with a model list (stopped, or not Ollama).
+pub(crate) async fn model_present_at(base_url: &str, model: &str) -> Option<bool> {
+    let native = crate::ollama_chat::native_base(base_url);
+    let client = crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &native)
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let resp = client.get(format!("{native}/api/tags")).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let tags: serde_json::Value = resp.json().await.ok()?;
+    find_in_tags(&tags, model).map(|mb| mb.is_some())
+}
+
+/// Kōrero 1.58: the Today card asks this before a meeting ends, so a model
+/// missing from Ollama shows up there and not as a failed set of notes.
+#[tauri::command]
+#[specta::specta]
+pub async fn ollama_model_present(
+    caller: tauri::Window,
+    base_url: String,
+    model: String,
+) -> Result<Option<bool>, String> {
+    super::require_main_window(&caller)?;
+    if model.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(model_present_at(&base_url, &model).await)
+}
+
+#[cfg(test)]
+mod korero_158_missing_model_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// A tiny stand-in for Ollama on a free loopback port: `/api/tags` lists
+    /// one other model, and a chat for any model answers Ollama's own 404.
+    fn fake_ollama() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut got = Vec::new();
+                // Read the head and whatever body arrives with it.
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got);
+                    if n == 0 {
+                        break;
+                    }
+                    if let Some(head_end) = text.find("\r\n\r\n") {
+                        let len = text[..head_end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if got.len() >= head_end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let head = String::from_utf8_lossy(&got).to_string();
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (status, body) = if path == "/api/tags" {
+                    ("200 OK", r#"{"models":[{"name":"qwen3.5:4b","size":3000000000}]}"#)
+                } else if path == "/api/chat" {
+                    ("404 Not Found", r#"{"error":"model 'gemma4:12b' not found"}"#)
+                } else {
+                    ("404 Not Found", r#"{"error":"not found"}"#)
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        format!("http://127.0.0.1:{port}/v1")
+    }
+
+    #[test]
+    fn tags_without_the_model_say_it_is_missing() {
+        let base = fake_ollama();
+        let got = tauri::async_runtime::block_on(model_present_at(&base, "gemma4:12b"));
+        assert_eq!(got, Some(false));
+        let got = tauri::async_runtime::block_on(model_present_at(&base, "qwen3.5:4b"));
+        assert_eq!(got, Some(true));
+    }
+
+    #[test]
+    fn a_model_list_that_isnt_one_is_unknown() {
+        assert_eq!(find_in_tags(&serde_json::json!({"error": "x"}), "m"), None);
+        assert_eq!(find_in_tags(&serde_json::json!({"models": []}), "m"), Some(None));
+    }
+
+    #[test]
+    fn a_chat_for_a_missing_model_says_it_isnt_downloaded() {
+        let base = fake_ollama();
+        let mut provider = crate::settings::get_default_settings()
+            .post_process_providers
+            .into_iter()
+            .find(|p| p.id == "ollama")
+            .expect("ollama provider");
+        provider.base_url = base;
+        let err = tauri::async_runtime::block_on(crate::ollama_chat::chat(
+            &provider,
+            "",
+            "gemma4:12b",
+            None,
+            "hello",
+            crate::ollama_chat::CallKind::Ask,
+        ))
+        .expect_err("a missing model is an error");
+        assert_eq!(err, "gemma4:12b isn't downloaded in Ollama");
+        assert_eq!(
+            crate::cleanup_failure::CleanupFailReason::classify(&err),
+            crate::cleanup_failure::CleanupFailReason::ModelMissing
+        );
+    }
+
+    /// The doctor reads the model list through the same helper.
+    #[test]
+    fn the_doctor_uses_the_shared_model_lookup() {
+        let src = include_str!("../doctor/mod.rs");
+        assert!(src.contains("find_in_tags("));
+    }
+}
+
 #[cfg(test)]
 mod korero_143_pull_tests {
     use super::*;

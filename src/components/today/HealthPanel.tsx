@@ -14,6 +14,7 @@ import { micLabel } from "../shell/inUseModel";
 import { installDisabled, isInstallBusy } from "../../lib/updateInstall";
 import { readySummary } from "../../lib/readySummary";
 import { showVersionRow } from "../../lib/healthRows";
+import { useOllamaJob } from "../../stores/ollamaJobStore";
 import { useTranslation } from "react-i18next";
 
 /**
@@ -58,6 +59,8 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
   const [version, setVersion] = useState("");
   const [ollama, setOllama] = useState<{ installed: boolean; running: boolean } | null>(null);
   const [loaded, setLoaded] = useState<boolean | null>(null);
+  // Kōrero 1.58: whether the chosen Ollama model is downloaded (null: unknown).
+  const [modelPresent, setModelPresent] = useState<boolean | null>(null);
 
   const provider = settings?.post_process_providers?.find(
     (p) => p.id === settings?.post_process_provider_id,
@@ -85,6 +88,17 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
       .then((s) => setOllama({ installed: s.installed, running: s.running }))
       .catch(() => setOllama(null));
   }, [ppEnabled, isOllama, provider?.base_url]);
+
+  useEffect(() => {
+    if (!ppEnabled || !isOllama || !provider || !ppModel || !ollama?.running) {
+      setModelPresent(null);
+      return;
+    }
+    commands
+      .ollamaModelPresent(provider.base_url, ppModel)
+      .then((r) => setModelPresent(r.status === "ok" ? r.data : null))
+      .catch(() => setModelPresent(null));
+  }, [ppEnabled, isOllama, provider?.base_url, ppModel, ollama?.running]);
 
   const checks: Check[] = [];
 
@@ -166,6 +180,20 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
             },
           }
         : { label: "Set up", run: () => useNav.getState().go("postprocessing") },
+    });
+  } else if (isOllama && ppModel && modelPresent === false) {
+    checks.push({
+      id: "ai",
+      label: "Notes model",
+      detail: t("ollama.modelMissing", { model: ppModel }),
+      level: "warn",
+      action: {
+        label: t("ollama.downloadIt"),
+        run: () => {
+          useOllamaJob.getState().start(ppModel);
+          useNav.getState().go("postprocessing");
+        },
+      },
     });
   } else {
     checks.push({

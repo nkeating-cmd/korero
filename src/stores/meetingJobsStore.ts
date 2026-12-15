@@ -33,6 +33,10 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { commands } from "@/bindings";
 import { logActivity } from "./activityStore";
+import i18n from "i18next";
+import { useNav } from "./navStore";
+import { useOllamaJob } from "./ollamaJobStore";
+import { missingOllamaModel } from "../lib/missingModel";
 import { cleanTopic, isPlaceholderTitle, TITLE_INPUT_CHARS, TITLE_PROMPT } from "../components/meetings/titles";
 import {
   createMeetingsBridge,
@@ -356,6 +360,24 @@ function attachGlobalListeners(set: SetState) {
 // ---------------------------------------------------------------------------
 // Helpers
 
+/** Kōrero 1.58: the notes model isn't in Ollama: say so, and offer the two fixes. */
+function toastMissingModel(model: string) {
+  toast.error(i18n.t("ollama.modelMissing", { model }), {
+    duration: 15000,
+    action: {
+      label: i18n.t("ollama.downloadIt"),
+      onClick: () => {
+        useOllamaJob.getState().start(model);
+        useNav.getState().go("postprocessing");
+      },
+    },
+    cancel: {
+      label: i18n.t("ollama.chooseAnother"),
+      onClick: () => useNav.getState().go("postprocessing"),
+    },
+  });
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -537,7 +559,9 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
       (args.onLanded ??
         ((o) => reportLanding(o, NOTES_MSGS, args.meetingId, "notes")))(outcome);
     } catch (e) {
-      if (!args.quietFail) toast.error(`${args.failLabel} failed: ${errText(e)}`);
+      const missing = missingOllamaModel(e);
+      if (!args.quietFail && missing) toastMissingModel(missing);
+      else if (!args.quietFail) toast.error(`${args.failLabel} failed: ${errText(e)}`);
       logActivity({
         status: "failed",
         title: `${args.failLabel} failed`,

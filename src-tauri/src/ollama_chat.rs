@@ -647,6 +647,10 @@ async fn send_sized(
             );
         }
         let msg = ollama_json_error(&text).unwrap_or(text);
+        // Kōrero 1.58: say plainly that the model isn't downloaded.
+        if status == 404 && crate::cleanup_failure::is_missing_model_error(&msg) {
+            return Err(crate::cleanup_failure::model_missing_message(model));
+        }
         return Err(format!("Ollama returned HTTP {status}: {msg}"));
     }
 }

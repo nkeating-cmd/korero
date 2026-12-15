@@ -689,6 +689,11 @@
       "toLookAt_other": "{{count}} things to look at"
     }
   },
+  "ollama": {
+    "modelMissing": "{{model}} isn't downloaded in Ollama",
+    "downloadIt": "Download it",
+    "chooseAnother": "Choose another model"
+  },
   "inUse": {
     "choosePrompt": "Choose a prompt"
   },

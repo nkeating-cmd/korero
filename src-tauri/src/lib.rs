@@ -685,6 +685,7 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             commands::ollama::ollama_status,
             commands::ollama::ollama_start,
             commands::ollama::ollama_install,
+            commands::ollama::ollama_model_present, // Kōrero 1.58
             commands::history::get_history_entries,
             commands::history::toggle_history_entry_saved,
             commands::history::get_audio_file_path,
