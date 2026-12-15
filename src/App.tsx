@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { check as checkForUpdate } from "@tauri-apps/plugin-updater";
 import { platform } from "@tauri-apps/plugin-os";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { isInstallBusy } from "./lib/updateInstall";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import {
   checkAccessibilityPermission,
@@ -134,7 +135,8 @@ function App() {
                 {
                   loading: "Downloading update…",
                   success: "Update installed — restarting…",
-                  error: () => {
+                  error: (err: unknown) => {
+                    if (isInstallBusy(err)) return t("footer.updateFinishMeetingFirst");
                     openUrl(e.payload.url).catch(() => {});
                     return "Install failed — opening the release page instead.";
                   },
@@ -148,7 +150,7 @@ function App() {
     return () => {
       un.then((f) => f());
     };
-  }, []);
+  }, [t]);
 
   // Kōrero 1.55: after an automatic install the backend says which version
   // it moved to, once, so an update is never a silent surprise.
@@ -204,7 +206,8 @@ function App() {
                 {
                   loading: "Downloading update…",
                   success: "Update installed — restarting…",
-                  error: () => {
+                  error: (err: unknown) => {
+                    if (isInstallBusy(err)) return t("footer.updateFinishMeetingFirst");
                     openUrl(RELEASES_PAGE).catch(() => {});
                     return "Install failed — opening the release page instead.";
                   },
@@ -220,7 +223,7 @@ function App() {
     return () => {
       un.then((f) => f());
     };
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     checkOnboardingStatus();

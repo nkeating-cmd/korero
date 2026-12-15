@@ -11,6 +11,8 @@ import { useAppStatus } from "../../stores/appStatusStore";
 import { useNav } from "../../stores/navStore";
 import type { Meeting } from "../meetings/model";
 import { micLabel } from "../shell/inUseModel";
+import { installDisabled, isInstallBusy } from "../../lib/updateInstall";
+import { useTranslation } from "react-i18next";
 
 /**
  * Kōrero 1.42: "Ready to go". One look tells you whether dictation and
@@ -29,7 +31,7 @@ interface Check {
   label: string;
   detail: string;
   level: Level;
-  action?: { label: string; run: () => void | Promise<void> };
+  action?: { label: string; run: () => void | Promise<void>; disabled?: boolean; why?: string };
 }
 
 const Dot: React.FC<{ level: Level }> = ({ level }) => (
@@ -48,6 +50,9 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
   const testing = useRecorder((s) => s.testing);
   const lastTest = useRecorder((s) => s.lastTest);
   const update = useAppStatus((s) => s.updateAvailable);
+  const meetingRecording = useRecorder((s) => s.recording);
+  const [installing, setInstalling] = useState(false);
+  const { t } = useTranslation();
   const [version, setVersion] = useState("");
   const [ollama, setOllama] = useState<{ installed: boolean; running: boolean } | null>(null);
   const [loaded, setLoaded] = useState<boolean | null>(null);
@@ -222,9 +227,17 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
     action: update
       ? {
           label: "Install",
+          disabled: installDisabled(meetingRecording, installing),
+          why: meetingRecording ? t("footer.updateFinishMeetingFirst") : undefined,
           run: async () => {
-            const r = await commands.installUpdate();
-            if (r.status === "error") toast.error(r.error);
+            setInstalling(true);
+            try {
+              const r = await commands.installUpdate();
+              if (r.status === "error")
+                toast.error(isInstallBusy(r.error) ? t("footer.updateFinishMeetingFirst") : r.error);
+            } finally {
+              setInstalling(false);
+            }
           },
         }
       : undefined,
@@ -247,7 +260,13 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
               <div className="kx-meta break-words">{c.detail}</div>
             </div>
             {c.action && (
-              <button type="button" className="kx-btn kx-btn-secondary kx-btn-sm self-center shrink-0" onClick={() => void c.action?.run()}>
+              <button
+                type="button"
+                className="kx-btn kx-btn-secondary kx-btn-sm self-center shrink-0"
+                disabled={c.action.disabled}
+                title={c.action.why}
+                onClick={() => void c.action?.run()}
+              >
                 {c.action.label}
               </button>
             )}

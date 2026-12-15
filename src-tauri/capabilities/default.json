@@ -13,7 +13,7 @@
     "opener:allow-reveal-item-in-dir",
     "store:default",
     "process:default",
-    "updater:default",
+    "updater:allow-check",
     "dialog:default",
     "clipboard-manager:allow-write-text",
     "global-shortcut:allow-is-registered",

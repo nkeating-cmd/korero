@@ -688,6 +688,7 @@
     "updateAvailable": "Update available: {{version}}",
     "updateAvailableShort": "Update available",
     "autoUpdated": "Kōrero updated itself to v{{version}}",
+    "updateFinishMeetingFirst": "Finish your meeting first, then install the update.",
     "upToDate": "Up to date",
     "downloadUpdate": "Download update",
     "restart": "Restart",
