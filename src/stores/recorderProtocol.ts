@@ -3,6 +3,7 @@
 // start anything, because the companion imports it too.
 
 import type { MeetingFlag, MeetingMode } from "../components/meetings/model";
+import type { MeetingDeviceList } from "../bindings";
 
 export interface LiveSegment {
   source: string;
@@ -29,6 +30,8 @@ export interface RecorderSnapshot {
   flags: MeetingFlag[];
   warnings: CaptureWarning[];
   devices: { mic: string; system: string } | null;
+  /** 1.58 (D2): what the device menus on the live cards offer. */
+  deviceOptions: MeetingDeviceList | null;
   /** 1.45: the meeting type chosen for the next recording. */
   mode: MeetingMode;
   /** 1.45: the type of the meeting being recorded, if one is. */
@@ -48,6 +51,10 @@ export type RecorderCommand =
   | { action: "mode"; mode: MeetingMode }
   /** Bring the main window forward on the meeting (live, or the newest). */
   | { action: "open" }
+  /** 1.58 (D2): record a side from another device (null = its default). */
+  | { action: "device"; side: "you" | "others"; id: string | null }
+  /** 1.58 (D2): refresh the device lists (a menu was opened). */
+  | { action: "devices" }
   | { action: "hello" };
 
 export const RECORDER_STATE_EVENT = "korero://recorder-state";

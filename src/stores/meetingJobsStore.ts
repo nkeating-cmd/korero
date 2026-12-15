@@ -31,8 +31,17 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
-import { commands } from "@/bindings";
+import { commands, type DeviceChange } from "@/bindings";
 import { logActivity } from "./activityStore";
+import i18n from "i18next";
+import { useNav } from "./navStore";
+import { useOllamaJob } from "./ollamaJobStore";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import {
+  MODEL_FOLDER_HELP,
+  missingOllamaModel,
+  ollamaSeesNoModels,
+} from "../lib/missingModel";
 import { cleanTopic, isPlaceholderTitle, TITLE_INPUT_CHARS, TITLE_PROMPT } from "../components/meetings/titles";
 import {
   createMeetingsBridge,
@@ -259,6 +268,8 @@ interface MeetingJobsState {
       system_path: string | null;
       /** 1.42: why a side is empty or was rebuilt, in plain English. */
       warnings: string[];
+      /** 1.58 (D2): devices that changed during the meeting. */
+      device_changes: DeviceChange[];
     }) => MeetingDoc;
     }) => Promise<"saved" | "store-failed" | "stop-failed" | "nothing">;
 }
@@ -355,6 +366,37 @@ function attachGlobalListeners(set: SetState) {
 
 // ---------------------------------------------------------------------------
 // Helpers
+
+/** Kōrero 1.58: the notes model isn't in Ollama: say so, and offer the two fixes. */
+function toastMissingModel(model: string) {
+  toast.error(i18n.t("ollama.modelMissing", { model }), {
+    duration: 15000,
+    action: {
+      label: i18n.t("ollama.downloadIt"),
+      onClick: () => {
+        useOllamaJob.getState().start(model);
+        useNav.getState().go("postprocessing");
+      },
+    },
+    cancel: {
+      label: i18n.t("ollama.chooseAnother"),
+      onClick: () => useNav.getState().go("postprocessing"),
+    },
+  });
+}
+
+// Kōrero 1.58 (L-031): Ollama lists no models at all; point at the fix steps.
+function toastNoModelsSeen() {
+  toast.error(i18n.t("ollama.noModelsSeen"), {
+    duration: 20000,
+    action: {
+      label: i18n.t("ollama.howToFix"),
+      onClick: () => {
+        openUrl(MODEL_FOLDER_HELP).catch(() => {});
+      },
+    },
+  });
+}
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -537,7 +579,10 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
       (args.onLanded ??
         ((o) => reportLanding(o, NOTES_MSGS, args.meetingId, "notes")))(outcome);
     } catch (e) {
-      if (!args.quietFail) toast.error(`${args.failLabel} failed: ${errText(e)}`);
+      const missing = missingOllamaModel(e);
+      if (!args.quietFail && ollamaSeesNoModels(e)) toastNoModelsSeen();
+      else if (!args.quietFail && missing) toastMissingModel(missing);
+      else if (!args.quietFail) toast.error(`${args.failLabel} failed: ${errText(e)}`);
       logActivity({
         status: "failed",
         title: `${args.failLabel} failed`,
@@ -1121,6 +1166,7 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
           mic_path,
           system_path,
           warnings,
+          device_changes: res.data.device_changes ?? [],
         });
         const outcome = await meetingsBridge.deliverNew(m, true);
         if (outcome === "failed") {

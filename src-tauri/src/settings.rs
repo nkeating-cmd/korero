@@ -190,6 +190,18 @@ pub enum PasteMethod {
     ExternalScript,
 }
 
+/// Kōrero 1.58: the paste method Kōrero actually uses. The external-script
+/// method runs whatever program the settings file names on every dictation;
+/// it was only ever offered on Linux, so on Windows a saved
+/// `external_script` (hand-edited or copied in) falls back to Ctrl+V.
+pub fn effective_paste_method(method: PasteMethod) -> PasteMethod {
+    if cfg!(windows) && method == PasteMethod::ExternalScript {
+        PasteMethod::CtrlV
+    } else {
+        method
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ClipboardHandling {
@@ -549,6 +561,30 @@ impl SecretMap {
     }
 }
 
+/// Kōrero 1.58 (D1): a device chosen for meetings, kept by its Windows
+/// endpoint ID (stable when the friendly name gains a "2- " prefix) with the
+/// friendly name as a fallback for when the ID is gone.
+#[derive(Serialize, Deserialize, Debug, Clone, Type, PartialEq, Eq)]
+pub struct MeetingDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// Kōrero 1.58 (D1): store a meeting device choice (None = the default for
+/// that side). Touches only the meeting fields: never the dictation
+/// microphone or the feedback-sound output.
+pub(crate) fn apply_meeting_device(
+    settings: &mut AppSettings,
+    others: bool,
+    device: Option<MeetingDevice>,
+) {
+    if others {
+        settings.meeting_output = device;
+    } else {
+        settings.meeting_mic = device;
+    }
+}
+
 /* still handy for composing the initial JSON in the store ------------- */
 #[derive(Serialize, Deserialize, Debug, Clone, Type)]
 pub struct AppSettings {
@@ -669,6 +705,16 @@ pub struct AppSettings {
     // each export, so the dialog reopens where the user last saved.
     #[serde(default)]
     pub meeting_export_dir: Option<String>,
+    /// Kōrero 1.58 (D1): the microphone meetings record as You. None = the
+    /// dictation microphone (`selected_microphone`), which is how every
+    /// meeting recorded before 1.58. Choosing a meeting microphone never
+    /// changes the dictation one.
+    #[serde(default)]
+    pub meeting_mic: Option<MeetingDevice>,
+    /// Kōrero 1.58 (D1): the output meetings record as Others. None = follow
+    /// Windows' default output, as before 1.58.
+    #[serde(default)]
+    pub meeting_output: Option<MeetingDevice>,
     // Kōrero 1.44: the folder of the on-device voice engine (audio brief),
     // chosen in Settings → Models. None = look in the usual places
     // (KORERO_TTS_DIR, %APPDATA%\com.kyt.korero\tts, next to the app).
@@ -1184,12 +1230,14 @@ fn default_post_process_models() -> HashMap<String, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn update_post_process_prompt_full(
+    caller: tauri::Window,
     app: tauri::AppHandle,
     prompt_id: String,
     name: String,
     prompt: String,
     alias: Option<String>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     let Some(p) = settings
         .post_process_prompts
@@ -1213,9 +1261,11 @@ pub fn update_post_process_prompt_full(
 #[tauri::command]
 #[specta::specta]
 pub fn update_post_process_prompts(
+    caller: tauri::Window,
     app: tauri::AppHandle,
     prompts: Vec<LLMPrompt>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.post_process_prompts = prompts;
     write_settings(&app, settings);
@@ -1226,7 +1276,12 @@ pub fn update_post_process_prompts(
 /// "window_title_substring=prompt_id" entries). Empty disables routing.
 #[tauri::command]
 #[specta::specta]
-pub fn set_post_process_app_routes(app: AppHandle, routes: Vec<String>) -> Result<(), String> {
+pub fn set_post_process_app_routes(
+    caller: tauri::Window,
+    app: AppHandle,
+    routes: Vec<String>,
+) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.post_process_app_routes = routes;
     write_settings(&app, settings);
@@ -1259,7 +1314,12 @@ fn validate_custom_dir(path: &str) -> Result<std::path::PathBuf, String> {
 /// must already hold the engine; it is never created, written to or searched.
 #[tauri::command]
 #[specta::specta]
-pub fn set_tts_engine_dir(app: AppHandle, dir: Option<String>) -> Result<(), String> {
+pub fn set_tts_engine_dir(
+    caller: tauri::Window,
+    app: AppHandle,
+    dir: Option<String>,
+) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let cleaned = match dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
         Some(d) => {
             // A network path would run a python.exe from another computer.
@@ -1293,7 +1353,12 @@ pub fn set_tts_engine_dir(app: AppHandle, dir: Option<String>) -> Result<(), Str
 /// (`meeting_move_recordings`) relocates old recordings on request.
 #[tauri::command]
 #[specta::specta]
-pub fn set_meeting_recording_dir(app: AppHandle, dir: Option<String>) -> Result<(), String> {
+pub fn set_meeting_recording_dir(
+    caller: tauri::Window,
+    app: AppHandle,
+    dir: Option<String>,
+) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let cleaned = match dir {
         Some(d) => Some(
             validate_custom_dir(&d)?
@@ -1302,6 +1367,9 @@ pub fn set_meeting_recording_dir(app: AppHandle, dir: Option<String>) -> Result<
         ),
         None => None,
     };
+    if let Some(dir) = cleaned.as_deref() {
+        crate::asset_scope::allow_recording_dir(&app, std::path::Path::new(dir));
+    }
     let mut settings = get_settings(&app);
     settings.meeting_recording_dir = cleaned;
     write_settings(&app, settings);
@@ -1313,7 +1381,12 @@ pub fn set_meeting_recording_dir(app: AppHandle, dir: Option<String>) -> Result<
 /// itself is what actually picks the destination file.
 #[tauri::command]
 #[specta::specta]
-pub fn set_meeting_export_dir(app: AppHandle, dir: Option<String>) -> Result<(), String> {
+pub fn set_meeting_export_dir(
+    caller: tauri::Window,
+    app: AppHandle,
+    dir: Option<String>,
+) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let cleaned = match dir {
         Some(d) => {
             let t = d.trim().to_string();
@@ -1697,6 +1770,8 @@ pub fn get_default_settings() -> AppSettings {
         post_process_app_routes: Vec::new(),
         meeting_recording_dir: None,
         meeting_export_dir: None,
+        meeting_mic: None,
+        meeting_output: None,
         tts_engine_dir: None,
         tts_engine: None,
         tts_voice_model: None,
@@ -2184,6 +2259,54 @@ mod eval_knob_tests {
     }
 }
 
+/// Kōrero 1.58 (D1): meeting device choices.
+#[cfg(test)]
+mod korero_meeting_device_tests {
+    use super::*;
+
+    #[test]
+    fn an_older_store_records_meetings_as_before() {
+        let s: AppSettings = serde_json::from_str(
+            r#"{"bindings":{},"push_to_talk":false,"audio_feedback":false,"selected_microphone":"Microphone (BRIO)"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.meeting_mic, None, "None = the dictation microphone");
+        assert_eq!(
+            s.meeting_output, None,
+            "None = follow Windows' default output"
+        );
+        assert_eq!(get_default_settings().meeting_mic, None);
+        assert_eq!(get_default_settings().meeting_output, None);
+    }
+
+    #[test]
+    fn choosing_a_meeting_microphone_never_changes_the_dictation_one() {
+        let mut s = get_default_settings();
+        s.selected_microphone = Some("Headset Microphone".into());
+        s.selected_output_device = Some("Speakers".into());
+        let brio = MeetingDevice {
+            id: "{0.0.1.00000000}.{brio}".into(),
+            name: "Microphone (Logitech BRIO)".into(),
+        };
+        apply_meeting_device(&mut s, false, Some(brio.clone()));
+        assert_eq!(s.meeting_mic, Some(brio));
+        assert_eq!(s.selected_microphone.as_deref(), Some("Headset Microphone"));
+        let pro = MeetingDevice {
+            id: "{0.0.0.00000000}.{prox2}".into(),
+            name: "Headphones (PRO X 2)".into(),
+        };
+        apply_meeting_device(&mut s, true, Some(pro.clone()));
+        assert_eq!(s.meeting_output, Some(pro));
+        assert_eq!(s.selected_output_device.as_deref(), Some("Speakers"));
+        apply_meeting_device(&mut s, false, None);
+        assert_eq!(s.meeting_mic, None);
+        assert_eq!(s.selected_microphone.as_deref(), Some("Headset Microphone"));
+        // Round-trips through the store.
+        let back: AppSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.meeting_output, s.meeting_output);
+    }
+}
+
 /// Kōrero (1.41.0, F13): New Zealand English is ON out of the box, for new
 /// installs AND for existing ones that inherited the old "en" default.
 #[cfg(test)]
@@ -2376,5 +2499,55 @@ mod korero_trust_1_55_tests {
         assert!(ensure_custom_loopback_ip(&mut s));
         assert_eq!(custom(&s), "http://127.0.0.1:8080/v1");
         assert!(!ensure_custom_loopback_ip(&mut s), "second run is a no-op");
+    }
+}
+
+#[cfg(test)]
+mod korero_paste_method_1_58_tests {
+    use super::*;
+
+    /// A saved settings file that names the external-script method, as a
+    /// hand-edited or copied-in settings_store.json would.
+    const SAVED: &str = r#"{"bindings":{},"push_to_talk":false,"audio_feedback":false,"paste_method":"external_script","external_script_path":"C:\\Temp\\paste.bat"}"#;
+
+    #[test]
+    fn saved_external_script_pastes_with_ctrl_v_on_windows() {
+        let s: AppSettings = serde_json::from_str(SAVED).unwrap();
+        assert_eq!(s.paste_method, PasteMethod::ExternalScript);
+        let effective = effective_paste_method(s.paste_method);
+        if cfg!(windows) {
+            assert_eq!(effective, PasteMethod::CtrlV);
+        } else {
+            assert_eq!(effective, PasteMethod::ExternalScript);
+        }
+    }
+
+    #[test]
+    fn other_paste_methods_are_unchanged() {
+        for m in [
+            PasteMethod::CtrlV,
+            PasteMethod::Direct,
+            PasteMethod::None,
+            PasteMethod::ShiftInsert,
+            PasteMethod::CtrlShiftV,
+        ] {
+            assert_eq!(effective_paste_method(m), m);
+        }
+    }
+
+    /// The paste itself and both settings commands go through the same rule.
+    #[test]
+    fn paste_and_settings_commands_use_the_effective_method() {
+        let clip = include_str!("clipboard.rs");
+        assert!(clip.contains("let paste_method = effective_paste_method(settings.paste_method);"));
+        let shortcut = include_str!("shortcut/mod.rs");
+        let start = shortcut.find("pub fn change_paste_method_setting").unwrap();
+        let body = &shortcut[start..start + shortcut[start..].find("\n}").unwrap()];
+        assert!(body.contains("effective_paste_method("), "{body}");
+        let start = shortcut
+            .find("pub fn change_external_script_path_setting")
+            .unwrap();
+        let body = &shortcut[start..start + shortcut[start..].find("\n}").unwrap()];
+        assert!(body.contains("cfg!(windows)"), "{body}");
     }
 }

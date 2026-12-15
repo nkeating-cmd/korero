@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overlay",
+  "description": "Kōrero 1.58: the dictation overlay. It listens for recording events and calls the few app commands it needs (Stop, Cancel, its settings, open Kōrero), which the backend allows from any window. No plugins.",
+  "windows": ["recording_overlay"],
+  "permissions": ["core:event:default"]
+}

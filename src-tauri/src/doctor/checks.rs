@@ -409,6 +409,23 @@ pub fn evaluate(f: &Facts) -> (Vec<CheckResult>, Verdict) {
         return (l.out, Verdict::NeedsAttention);
     }
     let Some(model_mb) = f.model_mb else {
+        // Kōrero 1.58 (L-031): an Ollama that lists nothing has lost its
+        // model folder; downloading the model again would not fix that.
+        if f.tags_empty && !rt.in_use {
+            l.push(
+                CheckId::ModelPresent,
+                Fail,
+                crate::cleanup_failure::NO_MODELS_SEEN,
+                format!(
+                    "{} Open Ollama's settings and check Model location points at the folder that holds your models, then restart Ollama.",
+                    crate::cleanup_failure::no_models_seen_message()
+                ),
+                None,
+            );
+            l.not_checked(after(CheckId::ModelPresent), fix_first);
+            recent(&mut l, f);
+            return (l.out, Verdict::NeedsAttention);
+        }
         let detail = if rt.in_use {
             format!("{} isn't in Kōrero's own models folder. Kōrero's local AI keeps its own models, so it needs its own copy.", f.model)
         } else {
@@ -741,6 +758,7 @@ mod tests {
             available_ram_mb: Some(16 * 1024),
             prompt_ok: true,
             tags_read: true,
+            tags_empty: false,
             test: Some(Ok(TestFacts {
                 seconds: 3.2,
                 gpu_share: Some(1.0),
@@ -883,6 +901,30 @@ mod tests {
             .detail
             .contains("its own copy"));
         assert_eq!(status(&c, CheckId::TestAnswer), CheckStatus::NotChecked);
+    }
+
+    /// Kōrero 1.58 (L-031): Ollama answers but lists no models at all.
+    #[test]
+    fn an_ollama_that_lists_no_models_is_told_apart_from_one_missing_model() {
+        let mut f = healthy();
+        f.runtime.in_use = false;
+        f.model_mb = None;
+        f.tags_empty = true;
+        let (c, v) = evaluate(&f);
+        let row = c.iter().find(|x| x.id == CheckId::ModelPresent).unwrap();
+        assert_eq!(row.status, CheckStatus::Fail);
+        assert!(row.title.contains("can't see its models"), "{}", row.title);
+        assert!(row.detail.contains("Model location"), "{}", row.detail);
+        assert_eq!(row.fix, None, "a fresh download would not fix a lost folder");
+        assert_eq!(v, Verdict::NeedsAttention);
+
+        f.tags_empty = false;
+        assert_eq!(
+            fix(&evaluate(&f).0, CheckId::ModelPresent),
+            Some(Fix::DownloadModel {
+                model: "gemma4:12b".into()
+            })
+        );
     }
 
     #[test]

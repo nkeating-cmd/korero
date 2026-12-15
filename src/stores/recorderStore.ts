@@ -15,7 +15,9 @@ import { create } from "zustand";
 export type { LiveSegment, CaptureWarning, RecorderSnapshot } from "./recorderProtocol";
 import { emit, listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
-import { commands } from "@/bindings";
+import i18n from "i18next";
+import { commands, type DeviceChange } from "@/bindings";
+import { deviceNote } from "../components/meetings/deviceChoices";
 import { useMeetingJobs } from "./meetingJobsStore";
 import { logActivity } from "./activityStore";
 import { useNav } from "./navStore";
@@ -31,6 +33,7 @@ import {
 import {
   DEFAULT_PROMPT,
   defaultMeetingTitle,
+  fmtClock,
   newId,
   notesInput,
   trimKeyOf,
@@ -256,6 +259,13 @@ interface RecorderState extends Omit<RecorderSnapshot, "stopping"> {
   flag: (label?: string) => void;
   setTitle: (title: string) => void;
   refreshDevices: () => Promise<void>;
+  loadDeviceOptions: () => Promise<void>;
+  /**
+   * 1.58: choose a side's device for meetings (null = its default). While a
+   * meeting records, the side switches at once (D2); the old device keeps
+   * recording if the new one can't open.
+   */
+  chooseDevice: (side: "you" | "others", id: string | null) => Promise<void>;
   dismissWarning: (at: number) => void;
   clearCaptureError: () => void;
   openCompanion: () => Promise<void>;
@@ -265,6 +275,9 @@ interface RecorderState extends Omit<RecorderSnapshot, "stopping"> {
 const LIVE_KEEP = 400;
 
 let listenersAttached = false;
+
+/** i18next's 	 in the shape deviceNote takes. */
+const tr = (key: string, vars?: Record<string, string>) => i18n.t(key, vars);
 
 export const useRecorder = create<RecorderState>((set, get) => {
   const now = () => elapsedOf(get());
@@ -286,6 +299,25 @@ export const useRecorder = create<RecorderState>((set, get) => {
       set((s) => ({
         warnings: [...s.warnings, { at: Date.now(), text: e.payload }],
       }));
+    }).catch(() => {});
+    // 1.58 (D2): a side changed device (chosen, followed the default, or
+    // the old one went away).
+    listen<DeviceChange>("meeting-device-changed", (e) => {
+      const c = e.payload;
+      toast.message(deviceNote(c, tr, fmtClock));
+      if (c.side === "you" && get().recordingMode === "room") {
+        const text = i18n.t("meetingDevices.roomSpeakerSplit", { time: fmtClock(c.at_secs) });
+        set((s) => ({ warnings: [...s.warnings, { at: Date.now(), text }] }));
+      }
+      void get().refreshDevices();
+      void get().loadDeviceOptions();
+    }).catch(() => {});
+    listen<{ side: string; error: string }>("meeting-device-switch-failed", (e) => {
+      const key =
+        e.payload.side === "you"
+          ? "meetingDevices.fallbackFailedYou"
+          : "meetingDevices.fallbackFailedOthers";
+      toast.error(i18n.t(key, { error: e.payload.error }), { duration: 12000 });
     }).catch(() => {});
     // Commands from the companion window.
     listen<RecorderCommand>(RECORDER_COMMAND_EVENT, (e) => {
@@ -314,6 +346,12 @@ export const useRecorder = create<RecorderState>((set, get) => {
           break;
         case "mode":
           if (!st.recording) st.setMode(e.payload.mode);
+          break;
+        case "device":
+          void st.chooseDevice(e.payload.side, e.payload.id);
+          break;
+        case "devices":
+          void st.loadDeviceOptions();
           break;
         case "open":
           void commands.showMainWindowCommand().catch(() => {});
@@ -344,6 +382,7 @@ export const useRecorder = create<RecorderState>((set, get) => {
       flags: s.flags,
       warnings: s.warnings,
       devices: s.devices,
+      deviceOptions: s.deviceOptions,
       mode: s.mode,
       recordingMode: s.recordingMode,
     };
@@ -383,6 +422,7 @@ export const useRecorder = create<RecorderState>((set, get) => {
     flags: [],
     warnings: [],
     devices: null,
+    deviceOptions: null,
     captureError: null,
     mode: savedMode(),
     recordingMode: null,
@@ -487,7 +527,15 @@ export const useRecorder = create<RecorderState>((set, get) => {
         room,
         // 1.46: a call's transcript is rebuilt from its recordings straight after.
         rebuildFollows: !room,
-        makeMeeting: ({ you, others, segments, mic_path, system_path, warnings }) => {
+        makeMeeting: ({
+          you,
+          others,
+          segments,
+          mic_path,
+          system_path,
+          warnings,
+          device_changes,
+        }) => {
           const m: Meeting = {
             id: newId(),
             title,
@@ -512,6 +560,8 @@ export const useRecorder = create<RecorderState>((set, get) => {
             captureWarnings: [
               ...warnings,
               ...liveWarnings.filter((w) => !warnings.includes(w)),
+              // 1.58 (D2): "Microphone changed to X at 12:34".
+              ...(device_changes ?? []).map((c) => deviceNote(c, tr, fmtClock)),
             ],
           };
           saved = { id: m.id, micPath: mic_path, systemPath: system_path, title, segments: segments ?? [], meeting: m };
@@ -584,6 +634,28 @@ export const useRecorder = create<RecorderState>((set, get) => {
       }
     },
 
+    loadDeviceOptions: async () => {
+      try {
+        const res = await commands.meetingListDevices();
+        if (res.status === "ok") set({ deviceOptions: res.data });
+      } catch {
+        /* the pickers stay as they were */
+      }
+    },
+
+    chooseDevice: async (side, id) => {
+      const key = get().recording ? "meetingDevices.switchFailed" : "meetingDevices.saveFailed";
+      try {
+        // Not recording: the same as saving the choice.
+        const res = await commands.meetingSwitchDevice(side, id);
+        if (res.status !== "ok") toast.error(i18n.t(key, { error: res.error }));
+      } catch (e) {
+        toast.error(i18n.t(key, { error: String(e) }));
+      }
+      await get().loadDeviceOptions();
+      void get().refreshDevices();
+    },
+
     dismissWarning: (at) =>
       set((s) => ({ warnings: s.warnings.filter((w) => w.at !== at) })),
 
@@ -623,7 +695,7 @@ export const useRecorder = create<RecorderState>((set, get) => {
         } else if (systemOk) toast.success(`Call audio OK — ${system_device}`);
         else
           toast.error(
-            `No call audio captured (${system_device}). Kōrero records the DEFAULT output device — if your call plays through a different device (a headset, say), make that the Windows default output, then test again with audio playing.`,
+            i18n.t("meetingDevices.noCallAudio", { name: system_device }),
             { duration: 12000 },
           );
       } catch (e) {

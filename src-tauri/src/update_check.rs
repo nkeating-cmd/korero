@@ -32,11 +32,18 @@ use tauri::{AppHandle, Emitter};
 /// downloads, verifies the minisign signature, installs, then restarts the
 /// app. Any failure returns Err so the UI can fall back to opening the
 /// release page for a manual download.
+///
+/// Kōrero 1.58: the Install button used to restart the app whatever it was
+/// doing, so a click during a meeting cut the meeting off. It now asks the same
+/// question as the automatic install (`app_busy`) before downloading and again
+/// once the download is done, since a meeting can start while it downloads.
 #[tauri::command]
 #[specta::specta]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
+pub async fn install_update(caller: tauri::Window, app: AppHandle) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     use tauri_plugin_updater::UpdaterExt;
 
+    install_allowed(app_busy(&app))?;
     let updater = app.updater().map_err(|e| format!("updater init: {e}"))?;
     let update = updater
         .check()
@@ -44,13 +51,31 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("update check: {e}"))?
         .ok_or_else(|| "No update available.".to_string())?;
 
-    update
-        .download_and_install(|_chunk, _total| {}, || {})
+    // `download` verifies the signature, as in the automatic path.
+    let bytes = update
+        .download(|_chunk, _total| {}, || {})
         .await
-        .map_err(|e| format!("download/install: {e}"))?;
+        .map_err(|e| format!("download: {e}"))?;
+
+    install_allowed(app_busy(&app))?;
+    update.install(bytes).map_err(|e| format!("install: {e}"))?;
 
     // NSIS install succeeded; relaunch into the new version.
     app.restart();
+}
+
+/// The error the Install button gets while Kōrero is busy. The frontend
+/// matches this exact text and shows its own translated message.
+pub const INSTALL_BUSY: &str = "Finish your meeting first";
+
+/// Kōrero 1.58: the one busy rule for installing, shared by the Install button
+/// and the automatic install.
+fn install_allowed(busy: bool) -> Result<(), String> {
+    if busy {
+        Err(INSTALL_BUSY.to_string())
+    } else {
+        Ok(())
+    }
 }
 
 const RELEASES_API: &str = "https://api.github.com/repos/nkeating-cmd/korero/releases/latest";
@@ -471,6 +496,34 @@ mod tests {
             assert_eq!(BUSY.load(Ordering::SeqCst), before + 2);
         }
         assert_eq!(BUSY.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn manual_install_refused_while_busy() {
+        assert_eq!(install_allowed(true), Err(INSTALL_BUSY.to_string()));
+        assert_eq!(INSTALL_BUSY, "Finish your meeting first");
+        assert_eq!(install_allowed(false), Ok(()));
+    }
+
+    /// The Install button checks before the download and again before it
+    /// installs: a meeting can start while the download runs.
+    #[test]
+    fn manual_install_checks_busy_before_and_after_download() {
+        let src = include_str!("update_check.rs");
+        let start = src.find("pub async fn install_update").unwrap();
+        let end = start + src[start..].find("\n}").unwrap();
+        let body = &src[start..end];
+        let guard = "install_allowed(app_busy(&app))?;";
+        let first = body.find(guard).expect("guard before the download");
+        let download = body.find(".download(").expect("download step");
+        let second = body.rfind(guard).unwrap();
+        let install = body.find(".install(").expect("install step");
+        assert!(first < download, "busy check must come before the download");
+        assert!(
+            download < second && second < install,
+            "busy check must follow the download"
+        );
+        assert!(!body.contains("download_and_install"));
     }
 
     #[test]

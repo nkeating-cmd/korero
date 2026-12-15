@@ -11,6 +11,14 @@ import { useAppStatus } from "../../stores/appStatusStore";
 import { useNav } from "../../stores/navStore";
 import type { Meeting } from "../meetings/model";
 import { micLabel } from "../shell/inUseModel";
+import { installDisabled, isInstallBusy } from "../../lib/updateInstall";
+import { readySummary } from "../../lib/readySummary";
+import { showVersionRow } from "../../lib/healthRows";
+import { useOllamaJob } from "../../stores/ollamaJobStore";
+import { useTranslation } from "react-i18next";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type { ModelPresence } from "@/bindings";
+import { MODEL_FOLDER_HELP } from "../../lib/missingModel";
 
 /**
  * Kōrero 1.42: "Ready to go". One look tells you whether dictation and
@@ -29,7 +37,7 @@ interface Check {
   label: string;
   detail: string;
   level: Level;
-  action?: { label: string; run: () => void | Promise<void> };
+  action?: { label: string; run: () => void | Promise<void>; disabled?: boolean; why?: string };
 }
 
 const Dot: React.FC<{ level: Level }> = ({ level }) => (
@@ -48,9 +56,14 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
   const testing = useRecorder((s) => s.testing);
   const lastTest = useRecorder((s) => s.lastTest);
   const update = useAppStatus((s) => s.updateAvailable);
+  const meetingRecording = useRecorder((s) => s.recording);
+  const [installing, setInstalling] = useState(false);
+  const { t } = useTranslation();
   const [version, setVersion] = useState("");
   const [ollama, setOllama] = useState<{ installed: boolean; running: boolean } | null>(null);
   const [loaded, setLoaded] = useState<boolean | null>(null);
+  // Kōrero 1.58: whether the chosen Ollama model is downloaded (null: unknown).
+  const [modelPresent, setModelPresent] = useState<ModelPresence | null>(null);
 
   const provider = settings?.post_process_providers?.find(
     (p) => p.id === settings?.post_process_provider_id,
@@ -78,6 +91,17 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
       .then((s) => setOllama({ installed: s.installed, running: s.running }))
       .catch(() => setOllama(null));
   }, [ppEnabled, isOllama, provider?.base_url]);
+
+  useEffect(() => {
+    if (!ppEnabled || !isOllama || !provider || !ppModel || !ollama?.running) {
+      setModelPresent(null);
+      return;
+    }
+    commands
+      .ollamaModelPresent(provider.base_url, ppModel)
+      .then((r) => setModelPresent(r.status === "ok" ? r.data : null))
+      .catch(() => setModelPresent(null));
+  }, [ppEnabled, isOllama, provider?.base_url, ppModel, ollama?.running]);
 
   const checks: Check[] = [];
 
@@ -160,6 +184,34 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
           }
         : { label: "Set up", run: () => useNav.getState().go("postprocessing") },
     });
+  } else if (isOllama && ppModel && modelPresent === "no_models") {
+    // Kōrero 1.58 (L-031): Ollama lists nothing, so it has lost its folder.
+    checks.push({
+      id: "ai",
+      label: "Notes model",
+      detail: t("ollama.noModelsSeen"),
+      level: "warn",
+      action: {
+        label: t("ollama.howToFix"),
+        run: () => {
+          openUrl(MODEL_FOLDER_HELP).catch(() => {});
+        },
+      },
+    });
+  } else if (isOllama && ppModel && modelPresent === "missing") {
+    checks.push({
+      id: "ai",
+      label: "Notes model",
+      detail: t("ollama.modelMissing", { model: ppModel }),
+      level: "warn",
+      action: {
+        label: t("ollama.downloadIt"),
+        run: () => {
+          useOllamaJob.getState().start(ppModel);
+          useNav.getState().go("postprocessing");
+        },
+      },
+    });
   } else {
     checks.push({
       id: "ai",
@@ -213,29 +265,40 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
         : { label: "Test", run: () => useRecorder.getState().testCapture() },
   });
 
-  // Version
-  checks.push({
-    id: "version",
-    label: "Version",
-    detail: update ? `${version} · ${update.version} is available` : version || "…",
-    level: update ? "warn" : "ok",
-    action: update
-      ? {
-          label: "Install",
-          run: async () => {
-            const r = await commands.installUpdate();
-            if (r.status === "error") toast.error(r.error);
-          },
-        }
-      : undefined,
-  });
+  // Version: Kōrero 1.58 shows it only when an update is waiting. An
+  // always-green row was noise, and updates now install by themselves.
+  if (update && showVersionRow(update)) {
+    checks.push({
+      id: "version",
+      label: "Version",
+      detail: `${version} · ${update.version} is available`,
+      level: "warn",
+      action: update
+        ? {
+            label: "Install",
+            disabled: installDisabled(meetingRecording, installing),
+            why: meetingRecording ? t("footer.updateFinishMeetingFirst") : undefined,
+            run: async () => {
+              setInstalling(true);
+              try {
+                const r = await commands.installUpdate();
+                if (r.status === "error")
+                  toast.error(isInstallBusy(r.error) ? t("footer.updateFinishMeetingFirst") : r.error);
+              } finally {
+                setInstalling(false);
+              }
+            },
+          }
+        : undefined,
+    });
+  }
 
-  const problems = checks.filter((c) => c.level === "warn").length;
+  const summary = readySummary(checks.filter((c) => c.level === "warn").length);
 
   return (
     <section aria-labelledby="today-ready" className="kx-card px-4 pt-3.5 pb-1.5">
       <h2 id="today-ready" className="kx-heading">
-        {problems === 0 ? "Ready to go" : `Ready to go · ${problems} to look at`}
+        {t(summary.key, { count: summary.count })}
       </h2>
       <p className="kx-meta mb-2">Dictation and meetings, checked.</p>
       <div className="kx-divide">
@@ -247,7 +310,13 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
               <div className="kx-meta break-words">{c.detail}</div>
             </div>
             {c.action && (
-              <button type="button" className="kx-btn kx-btn-secondary kx-btn-sm self-center shrink-0" onClick={() => void c.action?.run()}>
+              <button
+                type="button"
+                className="kx-btn kx-btn-secondary kx-btn-sm self-center shrink-0"
+                disabled={c.action.disabled}
+                title={c.action.why}
+                onClick={() => void c.action?.run()}
+              >
                 {c.action.label}
               </button>
             )}

@@ -18,11 +18,13 @@ use tauri::{AppHandle, State};
 #[tauri::command]
 #[specta::specta]
 pub async fn update_post_processed_text(
+    caller: tauri::Window,
     _app: AppHandle,
     history_manager: State<'_, Arc<HistoryManager>>,
     id: i64,
     text: String,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     history_manager
         .update_post_processed_text(id, text)
         .map(|_| ())

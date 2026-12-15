@@ -1,0 +1,7 @@
+# Line endings. The repo stores text as LF; these pin the files that tools on
+# Windows rewrite, so a build or a shell run does not leave the tree dirty.
+*.sh text eol=lf
+# tauri build rewrites Cargo.toml with CRLF on Windows. Normalising it as text
+# keeps an EOL-only rewrite out of git status whatever core.autocrlf says.
+src-tauri/Cargo.toml text
+src-tauri/Cargo.lock text

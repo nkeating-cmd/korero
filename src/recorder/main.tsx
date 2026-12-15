@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { RecorderCompanion } from "./RecorderCompanion";
+// Kōrero 1.58: the device menus are translated (English strings; no backend call).
+import "../i18n";
 import "../App.css";
 import "../styles/kx.css";
 import "../styles/appearance.css";
