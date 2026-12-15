@@ -12,6 +12,8 @@ import { useNav } from "../../stores/navStore";
 import type { Meeting } from "../meetings/model";
 import { micLabel } from "../shell/inUseModel";
 import { installDisabled, isInstallBusy } from "../../lib/updateInstall";
+import { readySummary } from "../../lib/readySummary";
+import { showVersionRow } from "../../lib/healthRows";
 import { useTranslation } from "react-i18next";
 
 /**
@@ -218,37 +220,40 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
         : { label: "Test", run: () => useRecorder.getState().testCapture() },
   });
 
-  // Version
-  checks.push({
-    id: "version",
-    label: "Version",
-    detail: update ? `${version} · ${update.version} is available` : version || "…",
-    level: update ? "warn" : "ok",
-    action: update
-      ? {
-          label: "Install",
-          disabled: installDisabled(meetingRecording, installing),
-          why: meetingRecording ? t("footer.updateFinishMeetingFirst") : undefined,
-          run: async () => {
-            setInstalling(true);
-            try {
-              const r = await commands.installUpdate();
-              if (r.status === "error")
-                toast.error(isInstallBusy(r.error) ? t("footer.updateFinishMeetingFirst") : r.error);
-            } finally {
-              setInstalling(false);
-            }
-          },
-        }
-      : undefined,
-  });
+  // Version: Kōrero 1.58 shows it only when an update is waiting. An
+  // always-green row was noise, and updates now install by themselves.
+  if (update && showVersionRow(update)) {
+    checks.push({
+      id: "version",
+      label: "Version",
+      detail: `${version} · ${update.version} is available`,
+      level: "warn",
+      action: update
+        ? {
+            label: "Install",
+            disabled: installDisabled(meetingRecording, installing),
+            why: meetingRecording ? t("footer.updateFinishMeetingFirst") : undefined,
+            run: async () => {
+              setInstalling(true);
+              try {
+                const r = await commands.installUpdate();
+                if (r.status === "error")
+                  toast.error(isInstallBusy(r.error) ? t("footer.updateFinishMeetingFirst") : r.error);
+              } finally {
+                setInstalling(false);
+              }
+            },
+          }
+        : undefined,
+    });
+  }
 
-  const problems = checks.filter((c) => c.level === "warn").length;
+  const summary = readySummary(checks.filter((c) => c.level === "warn").length);
 
   return (
     <section aria-labelledby="today-ready" className="kx-card px-4 pt-3.5 pb-1.5">
       <h2 id="today-ready" className="kx-heading">
-        {problems === 0 ? "Ready to go" : `Ready to go · ${problems} to look at`}
+        {t(summary.key, { count: summary.count })}
       </h2>
       <p className="kx-meta mb-2">Dictation and meetings, checked.</p>
       <div className="kx-divide">

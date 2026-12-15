@@ -5,7 +5,7 @@ import { AddCorrectionInline } from "../ui/Corrections";
 import type { MeetingsController } from "../settings/meetings/useMeetingsController";
 import { Highlighted, containsFolded } from "./Highlighted";
 import { SpeakerNames } from "./SpeakerNames";
-import { fmtClock, fmtTrimMs, groupTurns, hiddenCount, isTrimmed, segInWindow, segMs, speakerLabel } from "./model";
+import { fmtClock, fmtTrimMs, groupTurns, hiddenCount, isTrimmed, segInWindow, segMs, showOthersChip, speakerLabel } from "./model";
 
 // 1.46: paragraphs by speaker for reading (the default), or one row per line.
 const VIEW_KEY = "korero.transcriptView";
@@ -92,7 +92,7 @@ export const TranscriptPanel: React.FC<{ c: MeetingsController }> = ({ c }) => {
       <div className="flex flex-wrap items-center gap-2">
         <span className="kx-meta">Speakers</span>
         {speaker("you")}
-        {m.mode !== "room" && speaker("others")}
+        {showOthersChip(m) && speaker("others")}
         {(m.callersFound ?? 0) > 1 && (
           <SpeakerNames
             kind="caller"

@@ -271,6 +271,16 @@ export const combineCallers = (
  * `combine` (which feeds the notes) both use this, so what you read is what the notes
  * model reads.
  */
+/**
+ * Kōrero 1.58: the "Others" speaker chip. A call split into callers who now
+ * have names already says who the other side is, so the chip goes.
+ */
+export const showOthersChip = (m: Pick<Meeting, "mode" | "callersFound" | "callerNames">): boolean => {
+  if (m.mode === "room") return false;
+  const named = (m.callerNames ?? []).some((n) => !!n && n.trim().length > 0);
+  return !((m.callersFound ?? 0) > 1 && named);
+};
+
 export const speakerLabel = (
   m: { youLabel: string; othersLabel: string; speakerNames?: string[]; callerNames?: string[] },
   s: { source: string; speaker?: number | null },

@@ -682,6 +682,16 @@
       }
     }
   },
+  "today": {
+    "ready": {
+      "ready": "Ready to go",
+      "toLookAt_one": "{{count}} thing to look at",
+      "toLookAt_other": "{{count}} things to look at"
+    }
+  },
+  "inUse": {
+    "choosePrompt": "Choose a prompt"
+  },
   "footer": {
     "downloadingModel": "Downloading {{model}}...",
     "checkingUpdates": "Checking for updates...",
