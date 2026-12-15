@@ -683,12 +683,14 @@ fn recording_scan_roots(app: &AppHandle) -> Vec<PathBuf> {
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_start_capture(
+    caller: tauri::Window,
     app: AppHandle,
     meeting: State<'_, Arc<MeetingRecorder>>,
     recording_manager: State<'_, Arc<AudioRecordingManager>>,
     transcription_manager: State<'_, Arc<TranscriptionManager>>,
     room: Option<bool>,
 ) -> Result<bool, String> {
+    crate::commands::require_main_window(&caller)?;
     // Kōrero 1.45 (B3): an "In the room" meeting records the microphone only (there is
     // no call to capture) and its live segmenter uses the lower room floor.
     let room = room.unwrap_or(false);
@@ -933,8 +935,10 @@ pub async fn meeting_recording_status(
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_pause(
+    caller: tauri::Window,
     meeting: State<'_, Arc<MeetingRecorder>>,
 ) -> Result<bool, String> {
+    crate::commands::require_main_window(&caller)?;
     let mut guard = meeting.active.lock().map_err(|_| "lock poisoned")?;
     let cap = guard.as_mut().ok_or("No meeting is being recorded.")?;
     if !cap.is_paused() {
@@ -950,8 +954,10 @@ pub async fn meeting_pause(
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_resume(
+    caller: tauri::Window,
     meeting: State<'_, Arc<MeetingRecorder>>,
 ) -> Result<bool, String> {
+    crate::commands::require_main_window(&caller)?;
     let mut guard = meeting.active.lock().map_err(|_| "lock poisoned")?;
     let cap = guard.as_mut().ok_or("No meeting is being recorded.")?;
     if cap.is_paused() {
@@ -967,9 +973,11 @@ pub async fn meeting_resume(
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_stop_capture(
+    caller: tauri::Window,
     app: AppHandle,
     meeting: State<'_, Arc<MeetingRecorder>>,
 ) -> Result<MeetingResult, String> {
+    crate::commands::require_main_window(&caller)?;
     // Kōrero 1.55: no auto-update restart while this runs.
     let _busy = crate::update_check::BusyGuard::new();
     MEETING_ACTIVE.store(false, Ordering::Relaxed);
@@ -1213,7 +1221,8 @@ pub fn cleanup_old_recordings(app: &AppHandle) {
 /// anything that isn't a .wav inside the meetings folder.
 #[tauri::command]
 #[specta::specta]
-pub async fn meeting_delete_recording(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn meeting_delete_recording(caller: tauri::Window, app: AppHandle, path: String) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let canon = PathBuf::from(&path)
         .canonicalize()
         .map_err(|e| format!("Not found: {e}"))?;
@@ -1236,7 +1245,8 @@ pub async fn meeting_delete_recording(app: AppHandle, path: String) -> Result<()
 /// same bounded-memory windowing pipeline.
 #[tauri::command]
 #[specta::specta]
-pub async fn meeting_transcribe_file(app: AppHandle, path: String) -> Result<String, String> {
+pub async fn meeting_transcribe_file(caller: tauri::Window, app: AppHandle, path: String) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     // Kōrero 1.55: no auto-update restart while this runs.
     let _busy = crate::update_check::BusyGuard::new();
     let tm = app.state::<Arc<TranscriptionManager>>().inner().clone();
@@ -1283,10 +1293,12 @@ pub async fn meeting_transcribe_file(app: AppHandle, path: String) -> Result<Str
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_transcribe_merge(
+    caller: tauri::Window,
     app: AppHandle,
     mic_path: Option<String>,
     system_path: Option<String>,
 ) -> Result<Vec<TranscriptSeg>, String> {
+    crate::commands::require_main_window(&caller)?;
     // Kōrero 1.55: no auto-update restart while this runs.
     let _busy = crate::update_check::BusyGuard::new();
     let tm = app.state::<Arc<TranscriptionManager>>().inner().clone();
@@ -1479,12 +1491,14 @@ pub(crate) fn brief_too_long(script: &str) -> Option<String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_generate_audio_brief(
+    caller: tauri::Window,
     app: AppHandle,
     text: String,
     speaker: Option<String>,
     style: Option<String>,
     tempo: Option<f64>,
 ) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     // Kōrero 1.55: no auto-update restart while this runs.
     let _busy = crate::update_check::BusyGuard::new();
     let text = text.trim().to_string();
@@ -1602,10 +1616,12 @@ pub async fn meeting_generate_audio_brief(
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_export_transcript(
+    caller: tauri::Window,
     app: AppHandle,
     file_name: String,
     content: String,
 ) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     let dir = meetings_dir(&app)?;
     let safe: String = file_name
         .chars()
@@ -1640,10 +1656,12 @@ pub async fn meeting_export_transcript(
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_export_transcript_to(
+    caller: tauri::Window,
     app: AppHandle,
     path: String,
     content: String,
 ) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("No destination chosen.".to_string());
@@ -1696,10 +1714,12 @@ fn audio_brief_ext(src: &std::path::Path, roots: &[PathBuf]) -> Option<&'static 
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_save_audio_brief_to(
+    caller: tauri::Window,
     app: AppHandle,
     source: String,
     path: String,
 ) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     let src = PathBuf::from(source.trim())
         .canonicalize()
         .map_err(|e| format!("The audio brief was not found: {e}"))?;
@@ -1846,9 +1866,11 @@ pub async fn meeting_storage_usage(app: AppHandle) -> Result<String, String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_move_recordings(
+    caller: tauri::Window,
     app: AppHandle,
     meeting: State<'_, Arc<MeetingRecorder>>,
 ) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     if meeting
         .active
         .lock()
@@ -1939,10 +1961,12 @@ pub async fn meeting_move_recordings(
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_query(
+    caller: tauri::Window,
     app: AppHandle,
     transcript: String,
     question: String,
 ) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     // Kōrero 1.55: no auto-update restart while this runs.
     let _busy = crate::update_check::BusyGuard::new();
     let settings = crate::settings::get_settings(&app);
@@ -2127,11 +2151,13 @@ pub(crate) fn strip_llm_preamble(answer: &str, system_prompt: &str) -> String {
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_post_process(
+    caller: tauri::Window,
     app: AppHandle,
     text: String,
     prompt: String,
     in_parts: Option<bool>,
 ) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     // Kōrero 1.55: no auto-update restart while this runs.
     let _busy = crate::update_check::BusyGuard::new();
     let settings = crate::settings::get_settings(&app);
@@ -2339,9 +2365,11 @@ async fn stream_notes(
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_prewarm_post_process(
+    caller: tauri::Window,
     app: AppHandle,
     transcript_chars: Option<u32>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let settings = crate::settings::get_settings(&app);
     let provider = match settings.active_post_process_provider().cloned() {
         Some(p) => p,
@@ -3120,7 +3148,8 @@ fn write_meetings_store_durably(dir: &std::path::Path, json: &str) -> std::io::R
 /// for why "atomic rename" alone was not enough.
 #[tauri::command]
 #[specta::specta]
-pub async fn meetings_store_save(app: AppHandle, json: String) -> Result<(), String> {
+pub async fn meetings_store_save(caller: tauri::Window, app: AppHandle, json: String) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     // v1.24.0 (paths): pinned to the default folder — see meetings_store_load.
     let dir = default_meetings_dir(&app)?;
     write_meetings_store_durably(&dir, &json)
@@ -3174,12 +3203,14 @@ pub async fn meeting_capture_devices(app: AppHandle) -> Result<CaptureDevices, S
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_test_capture(
+    caller: tauri::Window,
     app: AppHandle,
     meeting: State<'_, Arc<MeetingRecorder>>,
     recording_manager: State<'_, Arc<AudioRecordingManager>>,
     secs: u32,
     room: Option<bool>,
 ) -> Result<MeetingTestResult, String> {
+    crate::commands::require_main_window(&caller)?;
     if recording_manager.is_recording() {
         return Err("A dictation recording is in progress. Stop it first.".to_string());
     }

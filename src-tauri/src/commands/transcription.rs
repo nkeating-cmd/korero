@@ -12,7 +12,10 @@ pub struct ModelLoadStatus {
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_model_unload_timeout(app: AppHandle, timeout: ModelUnloadTimeout) {
+pub fn set_model_unload_timeout(caller: tauri::Window, app: AppHandle, timeout: ModelUnloadTimeout) {
+    if crate::commands::require_main_window(&caller).is_err() {
+        return;
+    }
     let mut settings = get_settings(&app);
     settings.model_unload_timeout = timeout;
     write_settings(&app, settings);
@@ -32,8 +35,10 @@ pub fn get_model_load_status(
 #[tauri::command]
 #[specta::specta]
 pub fn unload_model_manually(
+    caller: tauri::Window,
     transcription_manager: State<TranscriptionManager>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     transcription_manager
         .unload_model()
         .map_err(|e| format!("Failed to unload model: {}", e))

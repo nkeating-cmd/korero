@@ -579,7 +579,8 @@ pub async fn start_and_wait(base_url: &str) -> Result<bool, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn ollama_start(base_url: String) -> Result<bool, String> {
+pub async fn ollama_start(caller: tauri::Window, base_url: String) -> Result<bool, String> {
+    crate::commands::require_main_window(&caller)?;
     start_and_wait(&base_url).await
 }
 

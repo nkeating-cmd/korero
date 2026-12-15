@@ -1196,12 +1196,14 @@ fn default_post_process_models() -> HashMap<String, String> {
 #[tauri::command]
 #[specta::specta]
 pub fn update_post_process_prompt_full(
+    caller: tauri::Window,
     app: tauri::AppHandle,
     prompt_id: String,
     name: String,
     prompt: String,
     alias: Option<String>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     let Some(p) = settings
         .post_process_prompts
@@ -1225,9 +1227,11 @@ pub fn update_post_process_prompt_full(
 #[tauri::command]
 #[specta::specta]
 pub fn update_post_process_prompts(
+    caller: tauri::Window,
     app: tauri::AppHandle,
     prompts: Vec<LLMPrompt>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.post_process_prompts = prompts;
     write_settings(&app, settings);
@@ -1238,7 +1242,8 @@ pub fn update_post_process_prompts(
 /// "window_title_substring=prompt_id" entries). Empty disables routing.
 #[tauri::command]
 #[specta::specta]
-pub fn set_post_process_app_routes(app: AppHandle, routes: Vec<String>) -> Result<(), String> {
+pub fn set_post_process_app_routes(caller: tauri::Window, app: AppHandle, routes: Vec<String>) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.post_process_app_routes = routes;
     write_settings(&app, settings);
@@ -1271,7 +1276,8 @@ fn validate_custom_dir(path: &str) -> Result<std::path::PathBuf, String> {
 /// must already hold the engine; it is never created, written to or searched.
 #[tauri::command]
 #[specta::specta]
-pub fn set_tts_engine_dir(app: AppHandle, dir: Option<String>) -> Result<(), String> {
+pub fn set_tts_engine_dir(caller: tauri::Window, app: AppHandle, dir: Option<String>) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let cleaned = match dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
         Some(d) => {
             // A network path would run a python.exe from another computer.
@@ -1305,7 +1311,8 @@ pub fn set_tts_engine_dir(app: AppHandle, dir: Option<String>) -> Result<(), Str
 /// (`meeting_move_recordings`) relocates old recordings on request.
 #[tauri::command]
 #[specta::specta]
-pub fn set_meeting_recording_dir(app: AppHandle, dir: Option<String>) -> Result<(), String> {
+pub fn set_meeting_recording_dir(caller: tauri::Window, app: AppHandle, dir: Option<String>) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let cleaned = match dir {
         Some(d) => Some(
             validate_custom_dir(&d)?
@@ -1328,7 +1335,8 @@ pub fn set_meeting_recording_dir(app: AppHandle, dir: Option<String>) -> Result<
 /// itself is what actually picks the destination file.
 #[tauri::command]
 #[specta::specta]
-pub fn set_meeting_export_dir(app: AppHandle, dir: Option<String>) -> Result<(), String> {
+pub fn set_meeting_export_dir(caller: tauri::Window, app: AppHandle, dir: Option<String>) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let cleaned = match dir {
         Some(d) => {
             let t = d.trim().to_string();

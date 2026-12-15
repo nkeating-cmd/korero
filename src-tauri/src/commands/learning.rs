@@ -20,11 +20,13 @@ fn real_lexicon() -> Lexicon<'static> {
 #[tauri::command]
 #[specta::specta]
 pub fn learn_from_edit(
+    caller: tauri::Window,
     app: AppHandle,
     original: String,
     before: String,
     after: String,
 ) -> Result<LearnOutcome, String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     if !settings.learning_enabled {
         return Ok(LearnOutcome::default());
@@ -63,9 +65,11 @@ pub fn learn_from_edit(
 #[tauri::command]
 #[specta::specta]
 pub fn update_learned_pairs(
+    caller: tauri::Window,
     app: AppHandle,
     pairs: Vec<LearnedPair>,
 ) -> Result<Vec<LearnedPair>, String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     let clean = learning::page_edit(&settings.learned_pairs, &pairs);
     settings.learned_pairs = clean.clone();
@@ -78,9 +82,11 @@ pub fn update_learned_pairs(
 #[tauri::command]
 #[specta::specta]
 pub fn accept_learned_suggestion(
+    caller: tauri::Window,
     app: AppHandle,
     heard: String,
 ) -> Result<Vec<LearnedPair>, String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     if learning::accept(&mut settings.learned_pairs, &heard) {
         let pairs = settings.learned_pairs.clone();
@@ -94,7 +100,8 @@ pub fn accept_learned_suggestion(
 /// applied; the list is kept so switching back on restores it.
 #[tauri::command]
 #[specta::specta]
-pub fn change_learning_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn change_learning_enabled_setting(caller: tauri::Window, app: AppHandle, enabled: bool) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.learning_enabled = enabled;
     write_settings(&app, settings);

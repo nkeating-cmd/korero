@@ -132,7 +132,8 @@ pub fn get_windows_microphone_permission_status() -> WindowsMicrophonePermission
 
 #[tauri::command]
 #[specta::specta]
-pub fn open_microphone_privacy_settings() -> Result<(), String> {
+pub fn open_microphone_privacy_settings(caller: tauri::Window) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     #[cfg(target_os = "windows")]
     {
         use std::process::Command;
@@ -151,7 +152,8 @@ pub fn open_microphone_privacy_settings() -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_microphone_mode(app: AppHandle, always_on: bool) -> Result<(), String> {
+pub fn update_microphone_mode(caller: tauri::Window, app: AppHandle, always_on: bool) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     // Update settings
     let mut settings = get_settings(&app);
     settings.always_on_microphone = always_on;
@@ -202,7 +204,8 @@ pub fn get_available_microphones() -> Result<Vec<AudioDevice>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_selected_microphone(app: AppHandle, device_name: String) -> Result<(), String> {
+pub fn set_selected_microphone(caller: tauri::Window, app: AppHandle, device_name: String) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.selected_microphone = if device_name == "default" {
         None
@@ -251,7 +254,8 @@ pub fn get_available_output_devices() -> Result<Vec<AudioDevice>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_selected_output_device(app: AppHandle, device_name: String) -> Result<(), String> {
+pub fn set_selected_output_device(caller: tauri::Window, app: AppHandle, device_name: String) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.selected_output_device = if device_name == "default" {
         None
@@ -273,7 +277,10 @@ pub fn get_selected_output_device(app: AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn play_test_sound(app: AppHandle, sound_type: String) {
+pub async fn play_test_sound(caller: tauri::Window, app: AppHandle, sound_type: String) {
+    if crate::commands::require_main_window(&caller).is_err() {
+        return;
+    }
     let sound = match sound_type.as_str() {
         "start" => audio_feedback::SoundType::Start,
         "stop" => audio_feedback::SoundType::Stop,
@@ -287,7 +294,8 @@ pub async fn play_test_sound(app: AppHandle, sound_type: String) {
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_clamshell_microphone(app: AppHandle, device_name: String) -> Result<(), String> {
+pub fn set_clamshell_microphone(caller: tauri::Window, app: AppHandle, device_name: String) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = get_settings(&app);
     settings.clamshell_microphone = if device_name == "default" {
         None

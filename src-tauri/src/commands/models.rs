@@ -24,10 +24,12 @@ pub async fn get_model_info(
 #[tauri::command]
 #[specta::specta]
 pub async fn download_model(
+    caller: tauri::Window,
     app_handle: AppHandle,
     model_manager: State<'_, Arc<ModelManager>>,
     model_id: String,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let result = model_manager
         .download_model(&model_id)
         .await
@@ -46,11 +48,13 @@ pub async fn download_model(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_model(
+    caller: tauri::Window,
     app_handle: AppHandle,
     model_manager: State<'_, Arc<ModelManager>>,
     transcription_manager: State<'_, Arc<TranscriptionManager>>,
     model_id: String,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     // If deleting the active model, unload it and clear the setting
     let settings = get_settings(&app_handle);
     if settings.selected_model == model_id {
@@ -161,11 +165,13 @@ pub fn switch_active_model(app: &AppHandle, model_id: &str) -> Result<(), String
 #[tauri::command]
 #[specta::specta]
 pub async fn set_active_model(
+    caller: tauri::Window,
     app_handle: AppHandle,
     _model_manager: State<'_, Arc<ModelManager>>,
     _transcription_manager: State<'_, Arc<TranscriptionManager>>,
     model_id: String,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     switch_active_model(&app_handle, &model_id)
 }
 
@@ -216,9 +222,11 @@ pub async fn has_any_models_or_downloads(
 #[tauri::command]
 #[specta::specta]
 pub async fn cancel_download(
+    caller: tauri::Window,
     model_manager: State<'_, Arc<ModelManager>>,
     model_id: String,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     model_manager
         .cancel_download(&model_id)
         .map_err(|e| e.to_string())

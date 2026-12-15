@@ -39,7 +39,8 @@ use tauri::{AppHandle, Emitter};
 /// once the download is done, since a meeting can start while it downloads.
 #[tauri::command]
 #[specta::specta]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
+pub async fn install_update(caller: tauri::Window, app: AppHandle) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     use tauri_plugin_updater::UpdaterExt;
 
     install_allowed(app_busy(&app))?;

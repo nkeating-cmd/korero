@@ -745,10 +745,12 @@ fn emit_progress(app: &tauri::AppHandle, stage: &'static str, done: u64, total: 
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_separate_speakers(
+    caller: tauri::Window,
     app: tauri::AppHandle,
     mic_path: String,
     segments: Vec<crate::meeting::TranscriptSeg>,
 ) -> Result<SpeakerSeparation, String> {
+    crate::commands::require_main_window(&caller)?;
     if let Some(why) = timing_problem(&segments) {
         return Err(why.to_string());
     }
@@ -1018,10 +1020,12 @@ pub struct RoomTranscript {
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_room_transcript(
+    caller: tauri::Window,
     app: tauri::AppHandle,
     mic_path: String,
     existing: Vec<crate::meeting::TranscriptSeg>,
 ) -> Result<RoomTranscript, String> {
+    crate::commands::require_main_window(&caller)?;
     use tauri::Manager;
     if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return Err("Speakers are already being separated. Try again when that finishes.".into());
@@ -1165,11 +1169,13 @@ pub struct CallTranscript {
 #[tauri::command]
 #[specta::specta]
 pub async fn meeting_call_transcript(
+    caller: tauri::Window,
     app: tauri::AppHandle,
     mic_path: Option<String>,
     system_path: Option<String>,
     existing: Vec<crate::meeting::TranscriptSeg>,
 ) -> Result<CallTranscript, String> {
+    crate::commands::require_main_window(&caller)?;
     use tauri::Manager;
     let is_wav = |p: &Option<String>| p.as_deref().is_some_and(|p| p.to_ascii_lowercase().ends_with(".wav"));
     if !is_wav(&mic_path) && !is_wav(&system_path) {

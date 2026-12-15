@@ -171,9 +171,11 @@ fn inside_address(text: &str, start: usize, end: usize) -> bool {
 #[tauri::command]
 #[specta::specta]
 pub fn update_transcript_corrections(
+    caller: tauri::Window,
     app: tauri::AppHandle,
     corrections: Vec<TranscriptCorrection>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = crate::settings::get_settings(&app);
     settings.transcript_corrections = corrections;
     crate::settings::write_settings(&app, settings);

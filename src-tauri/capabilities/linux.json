@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "linux-history-audio",
+  "description": "Kōrero 1.58: on Linux the History page reads a dictation's recording with plugin-fs instead of the asset protocol. Only that folder, only on Linux.",
+  "platforms": ["linux"],
+  "windows": ["main"],
+  "permissions": [
+    "fs:allow-read-file",
+    {
+      "identifier": "fs:scope",
+      "allow": [{ "path": "$APPDATA/recordings/**" }]
+    }
+  ]
+}

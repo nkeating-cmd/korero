@@ -50,7 +50,8 @@ pub struct ImportedDocument {
 /// Turn the file the user picked into Markdown.
 #[tauri::command]
 #[specta::specta]
-pub async fn document_to_markdown(path: String) -> Result<ImportedDocument, String> {
+pub async fn document_to_markdown(caller: tauri::Window, path: String) -> Result<ImportedDocument, String> {
+    crate::commands::require_main_window(&caller)?;
     tauri::async_runtime::spawn_blocking(move || convert_path(Path::new(&path)))
         .await
         .map_err(|e| format!("The conversion stopped: {e}"))?
