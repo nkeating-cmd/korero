@@ -1,7 +1,9 @@
 # Kōrero CI — github.com/nkeating-cmd/korero
 #
-# Three jobs:
+# Four jobs:
 #   deps-audit — every push/PR: workflow policy check, cargo audit, bun audit.
+#   cargo-deny — every push/PR: cargo deny (advisories, bans, sources) against
+#             src-tauri/deny.toml. Blocks on any vulnerability advisory.
 #   check   — every push/PR to main: cargo clippy + cargo test + frontend build.
 #             Kills the "staged but never built" failure class: every commit
 #             gets compiled off-machine, independent of the local toolchain.
@@ -69,6 +71,46 @@ jobs:
           if cargo +stable tree --locked -i espeak-rs --target all 2>/dev/null | grep -q .; then
             echo "::error::espeak-rs is in the dependency tree (L-024)"; exit 1
           fi
+
+  # Kyt Security Standard AS row (16 Dec 2026, P2): cargo deny runs on every PR
+  # and blocks on any vulnerability advisory. Each ignore in deny.toml carries a
+  # reason and a review date. Linux is fine here: cargo deny reads cargo
+  # metadata only, and with no [graph] targets set it checks every platform's
+  # dependencies, the Windows-only ones included (checked locally 16 Dec).
+  # Licences are left out of this gate for now (the brief was advisories, bans
+  # and sources); `check licenses` also passed locally on 16 Dec.
+  cargo-deny:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust (1.99.1, pinned)
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 14 Nov 2026
+        with:
+          toolchain: 1.99.1
+
+      # Prebuilt release binary, pinned by version and sha256 (from the
+      # GitHub release asset digest, 3 Dec 2026).
+      - name: Install cargo-deny 0.22.3 (pinned, sha256 checked)
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=0.22.3
+          sha=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+          f="cargo-deny-${v}-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/$f" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${v}/${f}"
+          echo "${sha}  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/cargo-deny-${v}-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+          cargo deny --version
+
+      - name: cargo deny check advisories bans sources
+        run: cargo deny --manifest-path src-tauri/Cargo.toml check advisories bans sources
 
   check:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
