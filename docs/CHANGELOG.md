@@ -2,6 +2,12 @@
 
 The full notes for each release are on the [Releases page](https://github.com/nkeating-cmd/korero/releases). This file lists what changed from 1.58 on.
 
+## 1.58.1 (16 Dec 2026)
+
+**Meetings**
+
+- The _Change device_ menus now show in every meeting. In 1.58.0 they were missing when you started a call from Today, the tray or a shortcut, so you couldn't switch devices mid-meeting.
+
 ## 1.58.0 (15 Dec 2026)
 
 **Meetings**

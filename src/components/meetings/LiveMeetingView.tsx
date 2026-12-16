@@ -70,6 +70,13 @@ export const LiveMeetingView: React.FC = () => {
   const elapsed = elapsedOf({ elapsedBase, runStartedAt });
   const startedAt = Date.now() - elapsed * 1000;
 
+  // The Change device menus need the device list. A meeting started from
+  // Today, the tray or a shortcut never shows the pickers that load it, so
+  // load it here whenever a meeting is recording without one.
+  useEffect(() => {
+    if (recording && !deviceOptions) void useRecorder.getState().loadDeviceOptions();
+  }, [recording, deviceOptions]);
+
   // F flags a moment, when you are not typing in a field.
   useEffect(() => {
     if (!recording) return;

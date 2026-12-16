@@ -454,6 +454,7 @@ export const useRecorder = create<RecorderState>((set, get) => {
             title: get().title || defaultMeetingTitle(Date.now() - d.elapsed_secs * 1000),
           });
           void get().refreshDevices();
+          void get().loadDeviceOptions();
         }
       } catch {
         /* nothing running, or the backend is not ready: start idle */
@@ -469,6 +470,9 @@ export const useRecorder = create<RecorderState>((set, get) => {
       attach();
       set({ starting: true, captureError: null });
       void get().refreshDevices();
+      // 1.58.1: the live Change device menus need the list, and a meeting
+      // started from Today, the tray or a shortcut never loaded it.
+      void get().loadDeviceOptions();
       try {
         const mode = get().mode;
         const res = await commands.meetingStartCapture(mode === "room");
