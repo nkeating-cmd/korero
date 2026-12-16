@@ -575,11 +575,13 @@ pub fn tts_status(app: AppHandle) -> TtsStatus {
 #[tauri::command]
 #[specta::specta]
 pub fn tts_set_choice(
+    caller: tauri::Window,
     app: AppHandle,
     engine: Option<String>,
     model_id: Option<String>,
     voice: Option<String>,
 ) -> Result<TtsStatus, String> {
+    crate::commands::require_main_window(&caller)?;
     let mut s = crate::settings::get_settings(&app);
     if let Some(en) = engine {
         s.tts_engine = match en.as_str() {
@@ -608,7 +610,12 @@ pub fn tts_set_choice(
 /// SHA-256 against the pinned upstream commit. Emits `tts-download-progress`.
 #[tauri::command]
 #[specta::specta]
-pub async fn tts_download_model(app: AppHandle, model_id: String) -> Result<TtsStatus, String> {
+pub async fn tts_download_model(
+    caller: tauri::Window,
+    app: AppHandle,
+    model_id: String,
+) -> Result<TtsStatus, String> {
+    crate::commands::require_main_window(&caller)?;
     let def = model_def(&model_id).ok_or_else(|| format!("Unknown voice model: {model_id}"))?;
     {
         let mut busy = DOWNLOADING.lock().map_err(|_| "download lock poisoned".to_string())?;
@@ -664,7 +671,12 @@ fn download_in_progress() -> bool {
 /// Delete a Kokoro model file. The shared tokenizer and voices go when no model is left.
 #[tauri::command]
 #[specta::specta]
-pub fn tts_delete_model(app: AppHandle, model_id: String) -> Result<TtsStatus, String> {
+pub fn tts_delete_model(
+    caller: tauri::Window,
+    app: AppHandle,
+    model_id: String,
+) -> Result<TtsStatus, String> {
+    crate::commands::require_main_window(&caller)?;
     let def = model_def(&model_id).ok_or_else(|| format!("Unknown voice model: {model_id}"))?;
     // Code review of PR #34: any download, not only this model's. The tokenizer and voices are
     // shared, and a model still downloading is only a .partial, so deleting the last finished
@@ -692,7 +704,13 @@ pub fn tts_delete_model(app: AppHandle, model_id: String) -> Result<TtsStatus, S
 /// the Preview button. Returns the WAV path in the meetings folder.
 #[tauri::command]
 #[specta::specta]
-pub async fn tts_preview(app: AppHandle, voice: Option<String>, text: Option<String>) -> Result<RenderReport, String> {
+pub async fn tts_preview(
+    caller: tauri::Window,
+    app: AppHandle,
+    voice: Option<String>,
+    text: Option<String>,
+) -> Result<RenderReport, String> {
+    crate::commands::require_main_window(&caller)?;
     let text = text.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
         "Kia ora. Here is your audio brief. Harbour Rescue Trust confirmed the budget of four point two million dollars, and the next meeting is on Thursday the fourth of December.".to_string()
     });

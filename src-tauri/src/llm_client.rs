@@ -208,6 +208,25 @@ struct ChatMessageResponse {
     content: Option<String>,
 }
 
+/// Kōrero 1.58: why a request with an API key was refused.
+pub(crate) const KEY_OVER_HTTP: &str = "Kōrero won't send your API key over plain http to another computer. Use an https address, or remove the key for this provider.";
+
+/// Kōrero 1.58: true when an API key may be sent to `base_url`: any https
+/// address, or plain http to this computer (localhost, 127.0.0.1, ::1). The
+/// URL is parsed properly, so userinfo, backslashes and odd forms resolve to
+/// the host the request would really reach.
+pub(crate) fn key_may_travel_to(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => true,
+        // host_str is lower-cased, and brackets an IPv6 address.
+        "http" => matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        _ => false,
+    }
+}
+
 /// Build headers for API requests based on provider type
 pub(crate) fn build_headers(
     provider: &PostProcessProvider,
@@ -232,6 +251,11 @@ pub(crate) fn build_headers(
 
     // Provider-specific auth headers
     if !api_key.is_empty() {
+        // Kōrero 1.58: a key over plain http to another computer can be read
+        // by anyone on the network path. A LAN server without a key still works.
+        if !key_may_travel_to(&provider.base_url) {
+            return Err(KEY_OVER_HTTP.to_string());
+        }
         if provider.id == "anthropic" {
             headers.insert(
                 "x-api-key",
@@ -1612,5 +1636,61 @@ mod korero_157_sse_tests {
         ));
         assert_eq!(full, "Hi");
         assert_eq!(meta.finish_reason.as_deref(), Some("length"));
+    }
+}
+
+#[cfg(test)]
+mod korero_key_over_http_1_58_tests {
+    use super::*;
+
+    fn lan_provider(base_url: &str) -> PostProcessProvider {
+        let mut p = crate::settings::get_default_settings()
+            .post_process_providers
+            .into_iter()
+            .find(|p| p.id == "custom")
+            .expect("custom provider");
+        p.base_url = base_url.to_string();
+        p
+    }
+
+    #[test]
+    fn keys_only_travel_over_https_or_to_this_computer() {
+        for ok in [
+            "https://api.openai.com/v1",
+            "https://192.168.1.20:8443/v1",
+            "http://localhost:11434/v1",
+            "http://LOCALHOST:11434/v1",
+            "http://127.0.0.1:11434/v1",
+            "http://[::1]:11434/v1",
+        ] {
+            assert!(key_may_travel_to(ok), "{ok}");
+        }
+        for bad in [
+            "http://192.168.1.20:11434/v1",
+            "http://ollama.lan:11434/v1",
+            "http://localhost:11434@evil.example/v1",
+            "http://evil.example\\@localhost/v1",
+            "http://localhost.evil.example/v1",
+            "ftp://localhost/v1",
+            "not a url",
+        ] {
+            assert!(!key_may_travel_to(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lan_ollama_over_http_without_a_key_still_works() {
+        let p = lan_provider("http://192.168.1.20:11434/v1");
+        let h = build_headers(&p, "").expect("no key, LAN http is fine");
+        assert!(h.get(AUTHORIZATION).is_none());
+    }
+
+    #[test]
+    fn a_key_is_never_sent_over_http_to_another_computer() {
+        let p = lan_provider("http://192.168.1.20:11434/v1");
+        assert_eq!(build_headers(&p, "sk-test").unwrap_err(), KEY_OVER_HTTP);
+        let p = lan_provider("https://192.168.1.20:8443/v1");
+        let h = build_headers(&p, "sk-test").unwrap();
+        assert!(h.get(AUTHORIZATION).is_some());
     }
 }

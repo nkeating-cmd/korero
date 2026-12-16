@@ -159,6 +159,9 @@ pub struct Facts {
     /// Ollama listed its models (`/api/tags` answered and parsed). False
     /// means "couldn't tell", never "the model is missing".
     pub tags_read: bool,
+    /// Kōrero 1.58 (L-031): Ollama's model list was read and is empty, so
+    /// Ollama can't see its model folder (not just this one model).
+    pub tags_empty: bool,
     /// The test clean-up, through the same path a dictation takes.
     pub test: Option<Result<TestFacts, CleanupFailReason>>,
     /// Newest first: (cleaned, stored reason).
@@ -287,6 +290,7 @@ async fn gather(app: &AppHandle, mode: CheckMode) -> Facts {
         available_ram_mb: available,
         prompt_ok: crate::actions::prompt_ready(&settings),
         tags_read: false,
+        tags_empty: false,
         test: None,
         recent,
         recording,
@@ -318,14 +322,11 @@ async fn gather(app: &AppHandle, mode: CheckMode) -> Facts {
 
     let want = crate::ollama_chat::normalise_model(&model);
     if let (_, Some(tags)) = get_json(&client, format!("{native}/api/tags")).await {
-        f.tags_read = tags["models"].is_array();
-        f.model_mb = tags["models"].as_array().and_then(|ms| {
-            ms.iter().find_map(|m| {
-                let name = m["name"].as_str().or_else(|| m["model"].as_str())?;
-                (crate::ollama_chat::normalise_model(name) == want)
-                    .then(|| m["size"].as_u64().unwrap_or(0) / (1024 * 1024))
-            })
-        });
+        // Kōrero 1.58: the same lookup the Today card uses.
+        let found = crate::commands::ollama::find_in_tags(&tags, &model);
+        f.tags_read = found.is_some();
+        f.tags_empty = crate::commands::ollama::lists_no_models(&tags);
+        f.model_mb = found.flatten();
     }
     if let (_, Some(ps)) = get_json(&client, format!("{native}/api/ps")).await {
         for m in ps["models"].as_array().into_iter().flatten() {
@@ -653,6 +654,7 @@ mod report_tests {
             available_ram_mb: Some(10000),
             prompt_ok: true,
             tags_read: true,
+            tags_empty: false,
             test: Some(Ok(TestFacts {
                 seconds: 2.5,
                 gpu_share: Some(1.0),

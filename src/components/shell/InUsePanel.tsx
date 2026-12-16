@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { listen } from "@tauri-apps/api/event";
 import { AudioLines, Check, Download, Lock, Mic, Settings2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
+import { useTranslation } from "react-i18next";
 import { commands } from "@/bindings";
 import { useSettings } from "../../hooks/useSettings";
 import { useModelStore } from "../../stores/modelStore";
@@ -82,6 +83,7 @@ const Item: React.FC<{
 );
 
 export const InUsePanel: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
+  const { t } = useTranslation();
   const {
     settings,
     audioDevices,
@@ -368,6 +370,11 @@ export const InUsePanel: React.FC<{ collapsed: boolean }> = ({ collapsed }) => {
           </Item>
         </MenuSection>
         <MenuSection title={routingOn ? "Prompt (default; per-app routing is on)" : "Prompt"}>
+          {cleanup.action === "choose_prompt" && (
+            <Item onSelect={() => goTo("postprocessing")} icon={<Settings2 size={14} />}>
+              {t("inUse.choosePrompt")}
+            </Item>
+          )}
           {prompts.map((p) => (
             <Item
               key={p.id}

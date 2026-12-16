@@ -1,0 +1,46 @@
+# cargo-audit configuration, read by the deps-audit job in .github/workflows/ci.yml.
+# The job runs `cargo audit --deny warnings`, so every advisory must either be
+# fixed in Cargo.lock or listed here with the reason it does not reach Kōrero
+# on Windows. Review this list whenever an entry's parent crate is updated.
+
+[advisories]
+ignore = [
+    # quick-xml 0.38.4: only reached through plist, which tauri uses for macOS
+    # bundles and Info.plist. Not compiled into the Windows app. Clears when
+    # tauri moves plist to quick-xml >= 0.41.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+    # rkyv 0.7.46: present in Cargo.lock only; no target compiles it
+    # (`cargo tree -i rkyv --target all` is empty).
+    "RUSTSEC-2026-0235",
+    # glib 0.18 (unsound) and proc-macro-error (unmaintained): GTK3 stack,
+    # Linux only.
+    "RUSTSEC-2024-0429",
+    "RUSTSEC-2024-0370",
+    # gtk-layer-shell(-sys): Linux overlay only, unmaintained bindings.
+    "RUSTSEC-2024-0422",
+    "RUSTSEC-2024-0423",
+    # rand 0.7.3 (unsound): build-time only, phf_codegen 0.8 generating static
+    # tables; never sees runtime input.
+    "RUSTSEC-2026-0097",
+    # Unmaintained, no known flaw, transitive through crates we cannot swap
+    # without forking them:
+    "RUSTSEC-2025-0141", # bincode 2 via ferrous-opencc
+    "RUSTSEC-2026-0543", # chrono (direct; replacement tracked separately)
+    "RUSTSEC-2025-0057", # fxhash via selectors/kuchikiki (tauri-utils)
+    "RUSTSEC-2026-0542", # humantime via env_logger / transcribe-rs
+    "RUSTSEC-2024-0436", # paste via specta
+    "RUSTSEC-2026-0441", # pin-utils via hyper
+    "RUSTSEC-2025-0081", # unic-char-property via urlpattern (tauri)
+    "RUSTSEC-2025-0075", # unic-char-range via urlpattern (tauri)
+    "RUSTSEC-2025-0080", # unic-common via urlpattern (tauri)
+    "RUSTSEC-2025-0100", # unic-ucd-ident via urlpattern (tauri)
+    "RUSTSEC-2025-0098", # unic-ucd-version via urlpattern (tauri)
+    "RUSTSEC-2026-0371", # zbus_names via zbus (Linux D-Bus)
+    "RUSTSEC-2026-0370", # zvariant via zbus (Linux D-Bus)
+    "RUSTSEC-2026-0372", # zvariant_derive via zbus (Linux D-Bus)
+]
+informational_warnings = ["unmaintained", "unsound", "notice"]
+
+[yanked]
+enabled = true

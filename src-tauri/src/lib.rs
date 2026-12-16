@@ -1,6 +1,7 @@
 mod actions;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod apple_intelligence;
+mod asset_scope; // Kōrero 1.58: what in-app playback may read
 mod audio_feedback;
 pub mod audio_toolkit;
 pub mod cli;
@@ -20,6 +21,8 @@ mod meeting; // Kōrero (v1.13.0): meeting recorder (mic + system loopback)
 mod meeting_capture; // Kōrero (v1.13.2, Phase A): streaming-to-disk meeting capture
 #[cfg(windows)]
 mod meeting_capture_wasapi; // Kōrero (v1.13.6): native WASAPI loopback for "Others"
+mod meeting_devices; // Kōrero 1.58: meeting device choices (by endpoint ID)
+mod meeting_sink; // Kōrero 1.58: meeting Sink + replaceable Source
 mod doctor; // Kōrero 1.49 (B10): "Check local AI"
 mod denoise; // Kōrero (v1.11.0): optional RNNoise mic denoiser (nnnoiseless)
 mod eval; // Kōrero (v1.40.0): --eval-transcribe entry point (accuracy harness)
@@ -670,6 +673,9 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             // Kōrero fork (v1.13.5): capture diagnostics (meters + device test).
             meeting::meeting_capture_devices,
             meeting::meeting_test_capture,
+            meeting::meeting_list_devices,
+            meeting::meeting_set_device,
+            meeting::meeting_switch_device,
             // Kōrero fork (v1.13.6): recording retention / deletion.
             meeting::meeting_delete_recording,
             // Kōrero fork (v1.14.2): restore recording UI after page remount.
@@ -684,6 +690,7 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             commands::ollama::ollama_status,
             commands::ollama::ollama_start,
             commands::ollama::ollama_install,
+            commands::ollama::ollama_model_present, // Kōrero 1.58
             commands::history::get_history_entries,
             commands::history::toggle_history_entry_saved,
             commands::history::get_audio_file_path,
@@ -1086,6 +1093,10 @@ pub fn run(cli_args: CliArgs) {
             // Registered BEFORE initialize_core_logic so every get_settings() call
             // during init hits RAM, not disk + keychain.
             app.manage(SettingsCache(Arc::new(RwLock::new(settings.clone()))));
+
+            // Kōrero 1.58: the playback folders and imported files, now that
+            // the static asset scope no longer names whole user folders.
+            asset_scope::allow_at_startup(&app_handle);
 
             initialize_core_logic(&app_handle);
 

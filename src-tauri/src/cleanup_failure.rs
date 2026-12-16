@@ -13,6 +13,32 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// Kōrero 1.58: the end of the message for a model Ollama doesn't have. The
+/// frontend matches it to offer "Download it" and "Choose another model".
+pub const NOT_DOWNLOADED: &str = "isn't downloaded in Ollama";
+
+/// Kōrero 1.58 (L-031): the start of the message when Ollama answers but
+/// lists no models at all. The frontend matches it to offer the fix steps.
+pub const NO_MODELS_SEEN: &str = "Ollama can't see its models";
+
+/// The whole message for that case.
+pub fn no_models_seen_message() -> String {
+    format!("{NO_MODELS_SEEN}. Its model folder may have changed after an update.")
+}
+
+/// Kōrero 1.58: what the person sees when the chosen model isn't in Ollama,
+/// instead of "Ollama returned HTTP 404: model 'x' not found".
+pub fn model_missing_message(model: &str) -> String {
+    format!("{} {NOT_DOWNLOADED}", model.trim())
+}
+
+/// Kōrero 1.58: true when an Ollama error body says the model isn't there:
+/// `model 'x' not found` or `model "x" not found, try pulling it first`.
+pub fn is_missing_model_error(ollama_error: &str) -> bool {
+    let m = ollama_error.to_ascii_lowercase();
+    m.trim_start().starts_with("model ") && m.contains(" not found")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CleanupFailReason {
@@ -128,7 +154,10 @@ impl CleanupFailReason {
         {
             return Self::Unreachable;
         }
-        if m.contains("404") && m.contains("not found") && m.contains("model") {
+        if m.contains(&NOT_DOWNLOADED.to_ascii_lowercase())
+            || m.contains(&NO_MODELS_SEEN.to_ascii_lowercase())
+            || (m.contains("404") && m.contains("not found") && m.contains("model"))
+        {
             return Self::ModelMissing;
         }
         if m.contains("status 401") || m.contains("status 403") {
@@ -156,6 +185,25 @@ mod tests {
             assert_eq!(R::from_db(r.as_db()), r, "{r:?}");
         }
         assert_eq!(R::from_db("something_a_later_version_wrote"), R::Other);
+    }
+
+    /// Kōrero 1.58: Ollama's 404 for a model it doesn't have becomes a plain
+    /// sentence, which still sorts as ModelMissing.
+    #[test]
+    fn a_missing_ollama_model_is_said_plainly() {
+        assert!(super::is_missing_model_error(
+            "model 'gemma4:12b' not found"
+        ));
+        assert!(super::is_missing_model_error(
+            "model \"gemma4:12b\" not found, try pulling it first"
+        ));
+        assert!(!super::is_missing_model_error("not found"));
+        assert!(!super::is_missing_model_error(
+            "llama runner process has terminated"
+        ));
+        let msg = super::model_missing_message("gemma4:12b");
+        assert_eq!(msg, "gemma4:12b isn't downloaded in Ollama");
+        assert_eq!(R::classify(&msg), R::ModelMissing);
     }
 
     /// The exact messages `ollama_chat` and `llm_client` produce, so a

@@ -113,6 +113,8 @@ export function cleanupState(c: CleanupInput): {
   detail: string;
   level: Level;
   local: boolean;
+  /** Kōrero 1.58: the one fix the row offers, when it has one. */
+  action?: "choose_prompt";
 } {
   const dest = cleanupDestination(c.provider);
   const label = `Clean-up · ${dest.text}`;
@@ -130,6 +132,10 @@ export function cleanupState(c: CleanupInput): {
   const detail = c.routingOn ? `${prompt} · varies by app` : prompt;
   if (!c.model) return { label, value: "No model chosen", detail, level: "warn", local: dest.local };
   const ollamaDown = c.provider?.id === "ollama" && c.ollamaUp === false;
+  // Kōrero 1.58: clean-up on with no prompt sends nothing useful; say so.
+  if (!ollamaDown && !c.promptName) {
+    return { label, value: c.model, detail, level: "warn", local: dest.local, action: "choose_prompt" };
+  }
   return {
     label,
     value: c.model,

@@ -2,7 +2,10 @@
 import React, { memo, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { TriangleAlert } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import type { MeetingDeviceList } from "@/bindings";
 import { fmtClock } from "./model";
+import { deviceChoices, type DeviceSide } from "./deviceChoices";
 
 /**
  * Kōrero 1.42: one card per side of the call — who is being heard, on which
@@ -17,6 +20,8 @@ const HEARD = 0.012;
 /** Seconds of silence from the call before the "different device?" hint. */
 const QUIET_CALL_HINT_SECS = 90;
 const BARS = 14;
+/** The device menu's resting entry. */
+const MENU = "__menu";
 
 interface SideState {
   levels: number[];
@@ -34,7 +39,13 @@ export const LiveMeters: React.FC<{
   compact?: boolean;
   /** 1.45: an "In the room" meeting: one microphone, no call. */
   room?: boolean;
-}> = memo(({ active, paused, devices, startedAt, compact, room }) => {
+  /** 1.58 (D2): with these, each card has a menu to change its device. */
+  options?: MeetingDeviceList | null;
+  onChoose?: (side: DeviceSide, id: string | null) => void;
+  /** Called when a menu opens, to refresh the device lists. */
+  onOpenMenu?: () => void;
+}> = memo(({ active, paused, devices, startedAt, compact, room, options, onChoose, onOpenMenu }) => {
+  const { t } = useTranslation();
   const [sides, setSides] = useState<{ you: SideState; others: SideState }>({
     you: empty(),
     others: empty(),
@@ -107,6 +118,27 @@ export const LiveMeters: React.FC<{
           </span>
         </div>
         <div className="kx-meta truncate">{device}</div>
+        {onChoose && options && (
+          <select
+            className="kx-input mt-1.5 min-h-[28px] w-full text-[12.5px]"
+            aria-label={key === "you" ? t("meetingDevices.changeYou") : t("meetingDevices.changeOthers")}
+            value={MENU}
+            onFocus={onOpenMenu}
+            onChange={(e) => {
+              if (e.target.value !== MENU) onChoose(key, e.target.value || null);
+            }}
+          >
+            {/* A menu, not a setting: any choice switches, even the saved one. */}
+            <option value={MENU} disabled>
+              {t("meetingDevices.change")}
+            </option>
+            {deviceChoices(options, key, t).items.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        )}
         {!compact && (
           <div aria-hidden="true" className="flex items-end gap-[3px] h-6 mt-2.5">
             {s.levels.map((v, i) => (

@@ -23,10 +23,12 @@ pub async fn get_history_entries(
 #[tauri::command]
 #[specta::specta]
 pub async fn toggle_history_entry_saved(
+    caller: tauri::Window,
     _app: AppHandle,
     history_manager: State<'_, Arc<HistoryManager>>,
     id: i64,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     history_manager
         .toggle_saved_status(id)
         .await
@@ -49,10 +51,12 @@ pub async fn get_audio_file_path(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_history_entry(
+    caller: tauri::Window,
     _app: AppHandle,
     history_manager: State<'_, Arc<HistoryManager>>,
     id: i64,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     history_manager
         .delete_entry(id)
         .await
@@ -62,11 +66,13 @@ pub async fn delete_history_entry(
 #[tauri::command]
 #[specta::specta]
 pub async fn retry_history_entry_transcription(
+    caller: tauri::Window,
     app: AppHandle,
     history_manager: State<'_, Arc<HistoryManager>>,
     transcription_manager: State<'_, Arc<TranscriptionManager>>,
     id: i64,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let entry = history_manager
         .get_entry_by_id(id)
         .await
@@ -124,10 +130,12 @@ pub async fn retry_history_entry_transcription(
 #[tauri::command]
 #[specta::specta]
 pub async fn update_history_limit(
+    caller: tauri::Window,
     app: AppHandle,
     history_manager: State<'_, Arc<HistoryManager>>,
     limit: usize,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let mut settings = crate::settings::get_settings(&app);
     settings.history_limit = limit;
     crate::settings::write_settings(&app, settings);
@@ -142,10 +150,12 @@ pub async fn update_history_limit(
 #[tauri::command]
 #[specta::specta]
 pub async fn update_recording_retention_period(
+    caller: tauri::Window,
     app: AppHandle,
     history_manager: State<'_, Arc<HistoryManager>>,
     period: String,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     use crate::settings::RecordingRetentionPeriod;
 
     let retention_period = match period.as_str() {
@@ -215,10 +225,12 @@ pub const REO_BLEND_PROMPT_ID: &str = "korero_reo_blend";
 #[tauri::command]
 #[specta::specta]
 pub async fn tidy_history_entry_reo(
+    caller: tauri::Window,
     app: AppHandle,
     history_manager: State<'_, Arc<HistoryManager>>,
     id: i64,
 ) -> Result<crate::managers::history::HistoryEntry, String> {
+    crate::commands::require_main_window(&caller)?;
     let settings = crate::settings::get_settings(&app);
 
     // The prompt is looked up by id even when post-processing is off.

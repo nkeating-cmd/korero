@@ -682,12 +682,30 @@
       }
     }
   },
+  "today": {
+    "ready": {
+      "ready": "Ready to go",
+      "toLookAt_one": "{{count}} thing to look at",
+      "toLookAt_other": "{{count}} things to look at"
+    }
+  },
+  "ollama": {
+    "modelMissing": "{{model}} isn't downloaded in Ollama",
+    "downloadIt": "Download it",
+    "chooseAnother": "Choose another model",
+    "noModelsSeen": "Ollama can't see its models. Its model folder may have changed after an update.",
+    "howToFix": "How to fix"
+  },
+  "inUse": {
+    "choosePrompt": "Choose a prompt"
+  },
   "footer": {
     "downloadingModel": "Downloading {{model}}...",
     "checkingUpdates": "Checking for updates...",
     "updateAvailable": "Update available: {{version}}",
     "updateAvailableShort": "Update available",
     "autoUpdated": "Kōrero updated itself to v{{version}}",
+    "updateFinishMeetingFirst": "Finish your meeting first, then install the update.",
     "upToDate": "Up to date",
     "downloadUpdate": "Download update",
     "restart": "Restart",
@@ -764,5 +782,33 @@
     "micBlocked": "Microphone is blocked",
     "fix": "Fix",
     "fixHint": "Open the microphone settings in Kōrero"
+  },
+  "meetingDevices": {
+    "youLabel": "Microphone (You)",
+    "othersLabel": "Call audio (Others)",
+    "sameAsDictation": "Same as dictation ({{name}})",
+    "sameAsDictationDefault": "Same as dictation (Windows default)",
+    "followDefault": "Follow Windows default ({{name}})",
+    "followDefaultPlain": "Follow Windows default",
+    "notConnected": "{{name}} (not connected)",
+    "hint": "Only meetings use these. Your dictation microphone stays as it is.",
+    "loading": "Looking for devices…",
+    "saveFailed": "Couldn't save the device: {{error}}",
+    "noCallAudio": "No call audio captured ({{name}}). If your call plays through another device, such as a headset, choose it under Call audio, then test again with audio playing.",
+    "change": "Change device",
+    "changeYou": "Change microphone",
+    "changeOthers": "Change call audio device",
+    "changedYou_user": "Microphone changed to {{device}} at {{time}}",
+    "changedYou_default": "Microphone changed to {{device}} at {{time}}",
+    "changedYou_lost": "The microphone was disconnected at {{time}}, so Kōrero switched to {{device}}",
+    "changedYou_missing": "The chosen microphone wasn't connected, so Kōrero recorded {{device}}",
+    "changedOthers_user": "Call audio changed to {{device}} at {{time}}",
+    "changedOthers_default": "Call audio followed the Windows default to {{device}} at {{time}}",
+    "changedOthers_lost": "The call audio device was disconnected at {{time}}, so Kōrero switched to {{device}}",
+    "changedOthers_missing": "The chosen call audio device wasn't connected, so Kōrero recorded {{device}}",
+    "switchFailed": "Couldn't switch device, so the current one keeps recording. {{error}}",
+    "fallbackFailedYou": "The microphone stopped and Kōrero couldn't switch to another one. {{error}}",
+    "fallbackFailedOthers": "The call audio device stopped and Kōrero couldn't switch to another one. {{error}}",
+    "roomSpeakerSplit": "The microphone changed at {{time}}. In an in-the-room meeting the speaker labels may split there: one person can show up as two speakers."
   }
 }

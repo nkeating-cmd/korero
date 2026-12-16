@@ -24,9 +24,11 @@ const NOTE_BINDING: &str = "korero_note_dictation";
 #[tauri::command]
 #[specta::specta]
 pub async fn note_start_dictation(
+    caller: tauri::Window,
     recording_manager: State<'_, Arc<AudioRecordingManager>>,
     transcription_manager: State<'_, Arc<TranscriptionManager>>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     if recording_manager.is_recording() {
         return Err("A recording is already in progress.".to_string());
     }
@@ -50,11 +52,13 @@ pub async fn note_start_dictation(
 #[tauri::command]
 #[specta::specta]
 pub async fn note_stop_dictation(
+    caller: tauri::Window,
     app: AppHandle,
     recording_manager: State<'_, Arc<AudioRecordingManager>>,
     transcription_manager: State<'_, Arc<TranscriptionManager>>,
     post_process: bool,
 ) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     let samples = match recording_manager.stop_recording(NOTE_BINDING) {
         Some(s) => s,
         None => return Ok(String::new()),
@@ -93,8 +97,10 @@ pub async fn note_stop_dictation(
 #[tauri::command]
 #[specta::specta]
 pub async fn note_cancel_dictation(
+    caller: tauri::Window,
     recording_manager: State<'_, Arc<AudioRecordingManager>>,
 ) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
     let _ = recording_manager.stop_recording(NOTE_BINDING);
     Ok(())
 }
@@ -112,11 +118,13 @@ pub async fn note_cancel_dictation(
 #[tauri::command]
 #[specta::specta]
 pub async fn note_post_process(
+    caller: tauri::Window,
     app: AppHandle,
     text: String,
     prompt: String,
     model: Option<String>,
 ) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
     // Kōrero 1.55: no auto-update restart while this runs.
     let _busy = crate::update_check::BusyGuard::new();
     let settings = crate::settings::get_settings(&app);

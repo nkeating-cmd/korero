@@ -11,28 +11,20 @@
 //! polling instead of stalling, and a silent system still observes the stop
 //! flag promptly.
 //!
-//! Sink behaviour (streaming WAV with periodic header flush, write-error
-//! abort + `meeting-capture-error` event, `meeting-level` meter events)
-//! intentionally mirrors `meeting_capture::StreamCapture` so the UI cannot
-//! tell the backends apart.
+//! 1.58: this is only a Source now; the WAV, resampler, segmenter and meters
+//! live in the side's Sink (`meeting_sink.rs`), shared with the cpal Source.
 
 #![cfg(windows)]
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tauri::{AppHandle, Emitter};
 use wasapi::{initialize_mta, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
-use crate::audio_toolkit::audio::FrameResampler;
-use crate::meeting_capture::{
-    build_meeting_vad, LevelEvent, SegmentSender, Segmenter, FLUSH_ERROR_WEIGHT,
-    FLUSH_EVERY_SAMPLES, LEVEL_EVERY, MAX_WRITE_ERRORS,
-};
+use crate::meeting_sink::{Source, SourceLink};
 
 const TARGET_RATE: usize = 16_000;
 
@@ -52,7 +44,7 @@ const TARGET_RATE: usize = 16_000;
 /// The raw code is retained at the end of every message — it is what makes a
 /// log searchable, and dropping it would trade one diagnostic problem for
 /// another.
-fn describe_wasapi_error(raw: &str) -> String {
+pub(crate) fn describe_wasapi_error(raw: &str) -> String {
     // Match on the hex code appearing anywhere in the crate's error text
     // rather than parsing it — the `wasapi` crate's Display format is not a
     // stable contract, but the code within it is.
@@ -131,13 +123,12 @@ mod wasapi_error_tests {
 /// Kōrero 1.44: live proof that loopback capture still works after moving
 /// `wasapi` 0.23 -> 0.25 (RUSTSEC-2026-0332). Needs a Windows machine with a
 /// default output device and something playing on it (the runner plays a
-/// quiet tone). Run with:
+/// quiet tone). 1.58: drives the new Sink + WasapiSource. Run with:
 /// cargo test --lib meeting_capture_wasapi::live_tests -- --ignored --nocapture --test-threads=1
 #[cfg(test)]
 mod live_tests {
-    use super::WasapiLoopback;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
+    use crate::meeting_sink::{RecordingClock, Side, Sink};
+    use std::sync::{mpsc, Arc};
     use std::time::Duration;
 
     #[test]
@@ -145,27 +136,26 @@ mod live_tests {
     fn live_loopback_captures_what_is_playing() {
         let path =
             std::env::temp_dir().join(format!("korero-144-loopback-{}.wav", std::process::id()));
-        let cap = WasapiLoopback::start(
-            path.clone(),
-            None,
-            "others",
-            None,
-            Arc::new(AtomicBool::new(false)),
-        )
-        .expect("loopback starts");
+        let _ = std::fs::remove_file(&path);
+        let clock = Arc::new(RecordingClock::system());
+        let sink = Sink::start(Side::Others, path.clone(), clock, None, None, false).expect("sink");
+        let (ev_tx, _ev_rx) = mpsc::channel();
+        sink.activate(1);
+        let src = super::WasapiSource::open(None, sink.link(Side::Others, 1, ev_tx))
+            .map_err(|e| e.0)
+            .expect("loopback starts");
         std::thread::sleep(Duration::from_secs(4));
-        let written = cap.stop().expect("loopback stops");
+        Box::new(src).stop_now();
+        let counts = sink.stop().expect("loopback stops");
         let mut r = hound::WavReader::open(&path).expect("wav readable");
         let spec = r.spec();
         let samples: Vec<i16> = r.samples::<i16>().map(|s| s.unwrap()).collect();
         let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-        let rms = (samples.iter().map(|&s| (s as f64).powi(2)).sum::<f64>()
-            / samples.len().max(1) as f64)
-            .sqrt();
         println!(
-            "LIVE loopback: {} Hz, {} ch, {written} samples written, {} read ({:.2} s), peak {peak}, rms {rms:.1}",
+            "LIVE loopback: {} Hz, {} ch, {:?}, {} read ({:.2} s), peak {peak}",
             spec.sample_rate,
             spec.channels,
+            counts,
             samples.len(),
             samples.len() as f64 / spec.sample_rate as f64
         );
@@ -173,6 +163,7 @@ mod live_tests {
         assert_eq!(spec.sample_rate, 16_000);
         assert_eq!(spec.channels, 1);
         assert!(samples.len() >= 16_000 * 3, "under 3 s of audio captured");
+        assert!(counts.real > 0, "no packets: is anything playing?");
         assert!(
             peak > 200,
             "captured only silence (peak {peak}): is anything playing?"
@@ -180,103 +171,122 @@ mod live_tests {
     }
 }
 
-/// Native WASAPI loopback capture of the default output device to a streaming
-/// 16 kHz mono WAV. Public surface mirrors `StreamCapture`.
-pub struct WasapiLoopback {
-    stop_flag: Arc<AtomicBool>,
-    worker: Option<JoinHandle<Result<u64, String>>>,
-    pub path: PathBuf,
+/// Kōrero 1.58 (D1/D2): WASAPI loopback of one output device as a meeting
+/// `Source`. `id` None = Windows' default output (console role), as before
+/// 1.58. The poll loop only reads packets, downmixes into pooled buffers and
+/// hands them to the side's Sink; it reports the device lost when a read
+/// fails (AUDCLNT_E_DEVICE_INVALIDATED and friends), so the meeting falls
+/// back to the default device instead of recording silence.
+pub(crate) struct WasapiSource {
+    name: String,
+    id: String,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
 }
 
-impl WasapiLoopback {
-    /// Start capturing the DEFAULT render device (what Windows is playing) to
-    /// `path`. Fails fast (within ~5 s) if WASAPI can't be initialised.
-    pub fn start(
-        path: PathBuf,
-        app: Option<AppHandle>,
-        source: &'static str,
-        segments: Option<SegmentSender>,
-        paused: Arc<AtomicBool>,
-    ) -> Result<Self, String> {
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let stop_for_worker = stop_flag.clone();
-        let worker_path = path.clone();
-        let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
+/// Why opening failed, with the link handed back when it can be reused (so
+/// the caller can try the cpal fallback with it).
+pub(crate) struct OpenFailed(pub(crate) String, pub(crate) Option<SourceLink>);
 
-        let worker = std::thread::spawn(move || {
-            capture_worker(worker_path, app, source, segments, stop_for_worker, paused, init_tx)
-        });
+type InitResult = Result<(String, String), (String, SourceLink)>;
 
+impl WasapiSource {
+    // Opened once per device change; the link travels back in the error so
+    // the caller can reuse it, hence the large Err.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn open(id: Option<String>, link: SourceLink) -> Result<Self, OpenFailed> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = stop.clone();
+        let (init_tx, init_rx) = mpsc::channel::<InitResult>();
+        let worker = std::thread::Builder::new()
+            .name("meeting-wasapi-source".into())
+            .spawn(move || loopback_worker(id, link, st, init_tx))
+            .map_err(|e| OpenFailed(format!("Could not start the loopback thread: {e}"), None))?;
         match init_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => Ok(Self {
-                stop_flag,
+            Ok(Ok((name, id))) => Ok(Self {
+                name,
+                id,
+                stop,
                 worker: Some(worker),
-                path,
             }),
-            Ok(Err(e)) => {
+            Ok(Err((e, link))) => {
                 let _ = worker.join();
-                Err(e)
+                Err(OpenFailed(e, Some(link)))
             }
             Err(_) => {
-                stop_flag.store(true, Ordering::Relaxed);
-                Err("WASAPI loopback worker did not initialise in time.".to_string())
+                stop.store(true, Ordering::Relaxed);
+                Err(OpenFailed(
+                    "WASAPI loopback did not initialise in time.".to_string(),
+                    None,
+                ))
             }
         }
     }
 
-    /// Stop and finalise the WAV. Returns the number of 16 kHz samples written.
-    /// Cannot hang: the worker waits with a 200 ms timeout, so it observes the
-    /// stop flag promptly even on a totally silent system.
-    pub fn stop(mut self) -> Result<u64, String> {
-        self.stop_flag.store(true, Ordering::Relaxed);
-        let handle = self
-            .worker
-            .take()
-            .ok_or_else(|| "Capture already stopped.".to_string())?;
-        handle
-            .join()
-            .map_err(|_| "WASAPI capture worker panicked.".to_string())?
+    #[cfg(test)]
+    fn stop_now(self: Box<Self>) {
+        crate::meeting_sink::Source::stop(self)
     }
 }
 
-impl Drop for WasapiLoopback {
+impl Source for WasapiSource {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn id(&self) -> Option<String> {
+        Some(self.id.clone())
+    }
+    /// Returns within ~200 ms: the loop waits with a timeout.
+    fn stop(mut self: Box<Self>) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+impl Drop for WasapiSource {
     fn drop(&mut self) {
-        // Error paths drop without stop(): signal the worker so it exits and
-        // finalises the file within ~200 ms. Not joined to keep drops cheap.
-        self.stop_flag.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
-fn capture_worker(
-    path: PathBuf,
-    app: Option<AppHandle>,
-    source: &'static str,
-    segments: Option<SegmentSender>,
-    stop_flag: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    init_tx: mpsc::Sender<Result<(), String>>,
-) -> Result<u64, String> {
+fn loopback_worker(
+    id: Option<String>,
+    mut link: SourceLink,
+    stop: Arc<AtomicBool>,
+    init_tx: mpsc::Sender<InitResult>,
+) {
     macro_rules! fail_init {
         ($msg:expr) => {{
             let msg: String = $msg;
-            let _ = init_tx.send(Err(msg.clone()));
-            return Err(msg);
+            let _ = init_tx.send(Err((msg, link)));
+            return;
         }};
     }
 
-    // Fresh worker thread — MTA init is safe here (never do this on a UI thread).
+    // Fresh worker thread: MTA init is safe here (never on a UI thread).
     if let Err(e) = initialize_mta().ok() {
         fail_init!(format!("COM init failed: {e}"));
     }
-
     let enumerator = match DeviceEnumerator::new() {
         Ok(e) => e,
         Err(e) => fail_init!(format!("Device enumerator: {e}")),
     };
-    let device = match enumerator.get_default_device(&Direction::Render) {
-        Ok(d) => d,
-        Err(e) => fail_init!(format!("No default output device: {e}")),
+    let device = match id.as_deref() {
+        Some(id) => match enumerator.get_device(id) {
+            Ok(d) => d,
+            Err(e) => fail_init!(format!("That output device is not available: {e}")),
+        },
+        None => match enumerator.get_default_device(&Direction::Render) {
+            Ok(d) => d,
+            Err(e) => fail_init!(format!("No default output device: {e}")),
+        },
     };
+    let name = device
+        .get_friendlyname()
+        .unwrap_or_else(|_| "System audio".to_string());
+    let dev_id = device.get_id().unwrap_or_default();
     let mut audio_client = match device.get_iaudioclient() {
         Ok(c) => c,
         Err(e) => fail_init!(format!("Audio client: {e}")),
@@ -286,9 +296,9 @@ fn capture_worker(
         .map(|(default, _min)| default)
         .unwrap_or(200_000); // 20 ms
 
-    // Ask the engine for 16 kHz mono f32 directly — AUTOCONVERTPCM does the
-    // downmix + resample for us. Fall back to float at the device's own
-    // rate/channels (then we resample) if the request is refused.
+    // Ask the engine for 16 kHz mono f32 directly: AUTOCONVERTPCM does the
+    // downmix and resample. Fall back to float at the device's own
+    // rate/channels (the Sink resamples) if that is refused.
     let mut rate = TARGET_RATE;
     let mut channels: usize = 1;
     let mode = StreamMode::EventsShared {
@@ -297,7 +307,7 @@ fn capture_worker(
     };
     let desired = WaveFormat::new(32, 32, &SampleType::Float, rate, channels, None);
     if let Err(first_err) = audio_client.initialize_client(&desired, &Direction::Capture, &mode) {
-        // A failed Initialize leaves the client unusable — take a fresh one.
+        // A failed Initialize leaves the client unusable: take a fresh one.
         audio_client = match device.get_iaudioclient() {
             Ok(c) => c,
             Err(e) => fail_init!(format!("Audio client (retry): {e}")),
@@ -317,7 +327,6 @@ fn capture_worker(
             ));
         }
     }
-
     let h_event = match audio_client.set_get_eventhandle() {
         Ok(h) => h,
         Err(e) => fail_init!(format!("Event handle: {e}")),
@@ -329,176 +338,41 @@ fn capture_worker(
     if let Err(e) = audio_client.start_stream() {
         fail_init!(format!("Failed to start loopback stream: {e}"));
     }
+    let _ = init_tx.send(Ok((name, dev_id)));
 
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: TARGET_RATE as u32,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut writer = match super::meeting_capture::create_wav(&path, spec) {
-        Ok(w) => w,
-        Err(e) => fail_init!(format!("Failed to create {}: {e}", path.display())),
-    };
-    let _ = init_tx.send(Ok(()));
-
-    // Pass-through when the engine already converts to 16 kHz mono.
-    let mut resampler = FrameResampler::new(rate, TARGET_RATE, Duration::from_millis(30));
     let bytes_per_frame = channels * 4; // interleaved f32
-    let mut deque: VecDeque<u8> = VecDeque::new();
-    let mut mono: Vec<f32> = Vec::with_capacity(8_192);
-    let mut written: u64 = 0;
-    let mut last_flush: u64 = 0;
-    let mut write_errors: u64 = 0;
-    let mut abort_err: Option<String> = None;
-    let mut window_peak: f32 = 0.0;
-    let mut last_emit = Instant::now();
-    // Phase B (v1.14.0): optional live segmenter. v1.19.0: Silero-gated, same
-    // bundled model as the dictation path (built on this worker thread).
-    let mut segmenter = segments.map(|tx| {
-        Segmenter::new(source, tx, build_meeting_vad(app.as_ref(), source)).with_live_stats()
-    });
-
-    // Drains `deque` into the WAV via the resampler; shared by the main loop
-    // and the stop path.
-    macro_rules! drain_deque {
-        () => {{
-            let frames = deque.len() / bytes_per_frame;
-            if frames > 0 {
-                mono.clear();
-                for _ in 0..frames {
-                    let mut acc = 0.0f32;
-                    for _ in 0..channels {
-                        let b = [
-                            deque.pop_front().unwrap_or(0),
-                            deque.pop_front().unwrap_or(0),
-                            deque.pop_front().unwrap_or(0),
-                            deque.pop_front().unwrap_or(0),
-                        ];
-                        acc += f32::from_le_bytes(b);
-                    }
-                    let s = acc / channels as f32;
-                    let a = s.abs();
-                    if a > window_peak {
-                        window_peak = a;
-                    }
-                    mono.push(s);
-                }
-                resampler.push(&mono, |frame: &[f32]| {
-                    if let Some(seg) = segmenter.as_mut() {
-                        seg.push(frame);
-                    }
-                    for &s in frame {
-                        let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                        if writer.write_sample(v).is_err() {
-                            write_errors += 1;
-                        } else {
-                            written += 1;
-                        }
-                    }
-                });
-            }
-        }};
-    }
-
+    let mut deque: VecDeque<u8> = VecDeque::with_capacity(64 * 1024);
+    let reporter = link.reporter();
     loop {
         // Event-driven with a timeout poll: timeouts are normal during
-        // silence AND cover the loopback-events quirk — the read below is
-        // harmless when no packets are pending.
+        // silence (loopback sends no packets then) and cover the quirk where
+        // loopback events don't fire.
         let _ = h_event.wait_for_event(200);
         if let Err(e) = capture_client.read_from_device_to_deque(&mut deque) {
-            // Kōrero (v1.26.0): was `format!("System loopback read failed: {e}")`,
-            // which surfaced a bare HRESULT to the user. See describe_wasapi_error.
-            abort_err = Some(describe_wasapi_error(&e.to_string()));
+            reporter.lost(e.to_string());
             break;
         }
-        // v1.19.0: while paused, still READ from the device (so the OS buffer
-        // never overflows) but discard the bytes — no WAV write, no segment, no
-        // meter movement. The stream stays open; the WAV is gap-continuous.
-        if paused.load(Ordering::Relaxed) {
-            deque.clear();
-        } else {
-            drain_deque!();
-        }
-
-        if let Some(app) = &app {
-            if last_emit.elapsed() >= LEVEL_EVERY {
-                let _ = app.emit(
-                    "meeting-level",
-                    LevelEvent {
-                        source,
-                        level: window_peak,
-                        written,
-                    },
-                );
-                window_peak = 0.0;
-                last_emit = Instant::now();
-            }
-        }
-
-        if write_errors > MAX_WRITE_ERRORS {
-            abort_err = Some(format!(
-                "Recording to {} is failing (disk full or unwritable). \
-                 Audio captured before the failure has been kept.",
-                path.display()
-            ));
-            break;
-        }
-
-        if written.saturating_sub(last_flush) >= FLUSH_EVERY_SAMPLES {
-            if let Err(e) = writer.flush() {
-                log::warn!("Meeting WAV flush failed: {e}");
-                write_errors += FLUSH_ERROR_WEIGHT;
-            }
-            last_flush = written;
-        }
-
-        if stop_flag.load(Ordering::Relaxed) {
-            // Final read + resampler tail, then finalise. Discard the final read
-            // if we were stopped mid-pause; the resampler tail still flushes.
-            let _ = capture_client.read_from_device_to_deque(&mut deque);
-            if paused.load(Ordering::Relaxed) {
-                deque.clear();
-            } else {
-                drain_deque!();
-            }
-            resampler.finish(|frame: &[f32]| {
-                if let Some(seg) = segmenter.as_mut() {
-                    seg.push(frame);
+        let frames = deque.len() / bytes_per_frame;
+        if frames > 0 {
+            let mut buf = link.buffer();
+            for _ in 0..frames {
+                let mut acc = 0.0f32;
+                for _ in 0..channels {
+                    let b = [
+                        deque.pop_front().unwrap_or(0),
+                        deque.pop_front().unwrap_or(0),
+                        deque.pop_front().unwrap_or(0),
+                        deque.pop_front().unwrap_or(0),
+                    ];
+                    acc += f32::from_le_bytes(b);
                 }
-                for &s in frame {
-                    let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                    if writer.write_sample(v).is_err() {
-                        write_errors += 1;
-                    } else {
-                        written += 1;
-                    }
-                }
-            });
+                buf.push(acc / channels as f32);
+            }
+            link.send(rate as u32, buf);
+        }
+        if stop.load(Ordering::Relaxed) {
             break;
         }
     }
-
     let _ = audio_client.stop_stream();
-
-    // Phase B: ship any final partial segment, then drop the sender so the
-    // live-transcription consumer can drain and exit.
-    if let Some(seg) = segmenter.as_mut() {
-        seg.finish();
-    }
-    drop(segmenter);
-
-    if let Some(msg) = abort_err {
-        let _ = writer.finalize();
-        log::error!("Meeting capture aborted: {msg}");
-        if let Some(app) = &app {
-            let _ = app.emit("meeting-capture-error", msg.clone());
-        }
-        return Err(msg);
-    }
-
-    writer
-        .finalize()
-        .map_err(|e| format!("Failed to finalise meeting WAV: {e}"))?;
-    Ok(written)
 }
