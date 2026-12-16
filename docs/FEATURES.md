@@ -11,7 +11,7 @@ Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This pa
 - **Install now waits for a meeting** (v1.58). The update button holds off while a meeting is recording, and says why.
 - **Lighter when idle** (v1.57). The neon rim rests after two turns, so the open window uses a fraction of the processor it did; model downloads are checked as they arrive.
 - **Safer with your text** (v1.57). Local AI servers are checked to be running under your own account; pasted text stays out of Windows Clipboard History; recordings are always new files; cancelled downloads stop straight away.
-- **Cohere Transcribe 2 and Transcribe 2 Nano** (v1.56). Two new local speech models on the processor; Nano is the fastest in the list, the full model the most accurate on general English.
+- **Cohere Transcribe 2 and Transcribe 2 Nano** (v1.56). Two new local speech models on the processor; Nano is the faster of the two, the full model the most accurate on general English.
 - **Appearance** (v1.56). Light, dark or System; seven backgrounds in light and dark; liquid glass with a Clarity slider; Smooth, Fast or Minimal motion.
 - **Suggest a title on older meetings, and space used** (v1.56). The Meetings footer shows disk used, with a breakdown under Recordings & storage.
 
@@ -23,7 +23,7 @@ Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This pa
 - **No plain-text copy of API keys.** The backup left behind when keys moved to Windows Credential Manager (`settings_store.pre-keychain.json.bak`) is deleted once every key in it is safely stored there.
 - **A faster first clean-up.** The first dictation after start-up no longer loads the clean-up model twice.
 - **Resumable downloads.** Speaker and voice model downloads pick up where they stopped.
-- **A new look.** Neon edges, and seven backgrounds in Settings → Advanced → Background.
+- **A new look.** Neon edges, and seven backgrounds (now under Appearance).
 - **Security housekeeping.** The updater's unused zip support is removed, dependencies are updated, and [SECURITY.md](../SECURITY.md) explains how to report a problem privately.
 
 ## Meetings — record both sides of a call (v1.13–1.14), or everyone in the room (v1.45)
@@ -40,19 +40,19 @@ Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This pa
 - **Pop-out recorder** (v1.42): a small always-on-top window with the clock, both sides' levels, Pause, Flag and Stop, so you can keep it beside the call. If the call goes quiet for 90 seconds, Kōrero says it may be playing through a different device.
 - **Live transcript while you record** (v1.14): speech is segmented and transcribed on the fly, streaming into the Meetings page — and you can **ask your configured model about the meeting so far**, mid-meeting. Stopping is near-instant because the transcript already exists.
 - **Live input meters + device test** (v1.13.5–6): per-stream level meters with device names and captured-time counters, a no-risk _Test audio_ button that exercises the real capture path, and **native WASAPI loopback** (with cpal fallback) for reliable system-audio capture.
-- **Dual capture**: your microphone ("You") **and system audio via WASAPI loopback ("Others")** — a free speaker split without diarization models.
+- **Dual capture**: your microphone ("You") **and system audio via WASAPI loopback ("Others")** — a free speaker split without diarisation models.
 - **Failsafe by design**: audio streams straight to WAV on disk _while recording_ (header flushed every ~5 s), so a crash never loses a meeting; bounded memory even on long calls; on-disk recordings can be recovered and re-transcribed any time.
 - **Notes for long meetings read the whole meeting** (v1.44). Over 48,000 characters, the transcript is read in parts and the notes are written from all of them, with progress shown ("reading part 1 of 3…"). Flagged moments always make it in. Notes written by an earlier version from part of a meeting show a _Write full notes_ button.
 - **Audio brief, fixed** (v1.44). Choose the voice engine's folder in Settings → Models → Text-to-speech. The Meetings _Audio brief_ button now writes a short spoken script first, and a script too long to read in full is refused instead of being cut off.
 - Pick the **transcription model** per meeting; **re-transcribe**, **post-process with a custom per-meeting prompt** (rendered as markdown — tables and all), or both; rename, copy, and **export** the transcript + processed notes.
 - **Import audio files** — WAV, **M4A**, MP3, FLAC, OGG (v1.16.1), plus **CAF** and **AIFF** (v1.30.1) — and have them transcribed + post-processed through the same bounded-memory pipeline. Both common `.m4a` payloads decode: **AAC** and **ALAC (Apple Lossless)**, so a lossless Voice Memo or QuickTime recording works without converting it first.
-- Privacy guard: a warning whenever the configured LLM provider is a cloud endpoint, plus a Rust-side egress allowlist so a tampered config can't redirect transcripts to an unknown host.
+- Privacy guard: a warning whenever the configured LLM provider is a cloud endpoint, plus a Rust-side check so a tampered config can't point a built-in cloud provider (and your key and transcripts) at another host.
 
 ## New surfaces & workflows
 
 - **Always see what's in use** (v1.43). The foot of the sidebar shows the microphone (the real device, even on "system default"), the speech model and the clean-up model with its prompt, on every page. Click any of them to change it. The clean-up line says where text goes: on this computer, or the cloud service it's sent to.
 - **A local AI model that fits your computer** (v1.43). AI clean-up & notes reads your graphics card, memory and free disk, suggests one model that fits, and downloads, tests and switches to it with one button. Other models are labelled Fits well, Fits, Slower or Won't fit. Since v1.49 the list comes from a test of each model on Kōrero's own clean-up prompt: the gemma4 models changed the fewest words, the qwen3.5 models carry a caution, and qwen3.5:2b is no longer offered.
-- **Check local AI** (v1.49). One page says whether clean-up on this computer will work and, if not, the one thing to do next: start or update the local AI, download the model, or choose a prompt. A full check runs a real clean-up. The report it copies or sends to Kyt holds settings and timings, never what you said.
+- **Check local AI** (v1.49). One page says whether clean-up on this computer will work and, if not, the one thing to do next: start or update the local AI, download the model, or choose a prompt. A full check runs a real clean-up. The report it copies, or drafts as an email to the maintainer, holds settings and timings, never what you said.
 - **Kōrero's own local AI** (v1.49). On a computer without Ollama, Kōrero can download and run its own copy (about 650 MB, each file checked against a pinned list) on a port of its own, and stop or remove it again. Turning it off puts back the clean-up settings you had before, including whether clean-up was on.
 - **Today** (v1.42) — the home page: start a meeting, a note or an import, see what's running and what just finished, and a _Ready to go_ panel that checks your microphone, NZ English, speech model, notes model and call audio, with a fix button for each.
 - **Search everything with Ctrl K** (v1.42) — meetings (titles, transcripts and notes), notes, dictations and settings in one box. Macrons are optional: "whanau" finds _whānau_. It also runs common actions: record, flag a moment, new note, import.
@@ -76,7 +76,7 @@ Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This pa
 - **Long generations are no longer cut off at five minutes** (v1.30.3). The stream is bounded by silence between tokens rather than a total deadline, and output that stops early is kept and labelled as incomplete instead of being thrown away.
 - **Macrons survive the stream** (v1.30.3). Generated notes are decoded at SSE frame boundaries rather than per network chunk, so a _whānau_ split across two packets no longer arrives as a replacement character.
 - **Fixed: shortcuts going dead after the model auto-unloads.** Model (re)loading is now panic-safe, so an idle unload can no longer wedge transcription until an app restart.
-- **Model pre-warm** at startup and **early global-shortcut init** for a faster, more dependable first dictation.
+- **Model pre-warm** at start-up and **early global-shortcut init** for a faster, more dependable first dictation.
 - **Window size & position persistence** across launches.
 
 ## Crash reporting & logging
@@ -90,15 +90,15 @@ Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This pa
 
 ## Post-processing (LLM clean-up)
 
-- **11 providers** out of the box — DeepSeek (default), OpenAI, Anthropic Claude, Google Gemini, OpenRouter, Groq, Cerebras, z.ai, AWS Bedrock, Ollama (local), and a custom endpoint. Post-processing is off until you turn it on.
+- **11 providers** out of the box — Ollama (local, the default for new installs), DeepSeek, OpenAI, Anthropic Claude, Google Gemini, OpenRouter, Groq, Cerebras, z.ai, AWS Bedrock, and a custom endpoint. Post-processing is off until you turn it on.
 - **Long meetings no longer get notes from half the transcript** (v1.43). Ollama reads only 4,000 tokens by default on graphics cards under 24 GB, so notes and Ask for a meeting longer than about 15–20 minutes were written from part of it, without saying so. Kōrero now asks Ollama for a context sized to each request, refuses rather than truncates if it can't fit, and keeps the model loaded at that size so dictation doesn't wait for a reload. Before a local model reads a long meeting, Kōrero also frees the speech model's graphics memory (unless you've set it to stay loaded), because sharing the card made reading about 20 times slower on a 12 GB laptop.
 - **Thinking off for local models** (v1.42). Ollama models that think by default (gemma4, qwen3) ran past the clean-up time limit. Kōrero now turns thinking off, and gemma4:12b answered a clean-up in 20–30 seconds instead of timing out.
-- **Local models via Ollama**, including in-app model pull — plus an **Ollama doctor** (v1.17): detects a missing or stopped Ollama, installs it via winget from inside the app, starts it with one click, **auto-restarts it when a clean-up request finds it down**, and checks it's running at startup.
+- **Local models via Ollama**, including in-app model pull — plus an **Ollama doctor** (v1.17): detects a missing or stopped Ollama, installs it via winget from inside the app, starts it with one click, **auto-restarts it when a clean-up request finds it down**, and checks it's running at start-up.
 - **Curated default prompts** — clean transcript, client email, Slack/WhatsApp, meeting note, red-team, and **NZ English + te reo Māori** (restores macrons, never translates te reo, fixes common mis-hearings like "far no" → _whānau_).
 
 ## Localisation & defaults
 
-- **Learns the names you correct** (v1.52). Correct a misheard name in Dictation history ("foreign emergency" to _Fire and Emergency_) and Kōrero notes it. Make the same correction a second time and Kōrero makes it for you from then on, when you dictate. A single word is never changed everywhere without asking: after three corrections Kōrero offers to always write it. It only learns names, never rewording or ordinary words; it switches a rule off if you change it back; and what it learns stays on your computer and out of meetings and notes until you choose _Use everywhere_. See it, or turn it off, under AI clean-up & notes → _Learnt from your corrections_.
+- **Learns the names you correct** (v1.52). Correct a misheard name in Dictation history ("car pity" to _Kāpiti_) and Kōrero notes it. Make the same correction a second time and Kōrero makes it for you from then on, when you dictate. A single word is never changed everywhere without asking: after three corrections Kōrero offers to always write it. It only learns names, never rewording or ordinary words; it switches a rule off if you change it back; and what it learns stays on your computer and out of meetings and notes until you choose _Use everywhere_. See it, or turn it off, under AI clean-up & notes → _Learnt from your corrections_.
 - **Audio briefs on any computer** (v1.54.0). Kōrero now has its own voice: download a Kokoro voice model on the Speech models page, under Text-to-speech, the same way as a speech model, pick one of twelve English voices (British or American) and press Preview. Audio briefs then read aloud on this computer's processor, with no separate install and no graphics card, and long scripts are read whole, in parts. Reading aloud needs nothing from the internet except the one-off model download; drafting a script from your text uses your AI clean-up service, which may be online (the Audio briefs page says which). Your own Qwen3-TTS engine still works under _Your own voice engine (advanced)_. With no voice set up, the Render and Audio brief buttons say so instead of failing. Te reo Māori words are read as English spellings.
 - **Audio briefs, rebuilt; documents to Markdown** (v1.54.0). The Audio briefs page now shows every choice up front: a format (standard brief, executive summary, action items, key insights, narrative, or _your own instructions_), a length (about 1, 2 or 5 minutes) and extra instructions; the voice, pace and style, with _Preview voice_ and _Hear every voice_, before anything is drafted; and _Use the text as it is_ to read a document without drafting. _Import a file_ turns a Word (.docx), text or Markdown file into Markdown on this computer (headings, lists, bold and tables from Word), which you can edit, read aloud or _Save as Markdown_. PDF import is held back until it can run in a separate, limited process; for now, save a PDF as Word or paste its text.
 - **Saving an audio brief asks where** (v1.54.1). The _Download_ buttons on Audio briefs and in a meeting's notes open a Save-As window, so you choose the folder and the name.
@@ -113,15 +113,15 @@ Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This pa
 
 - **A new mark** (v1.48). A speech bubble holding an ō, in the tray and as the app icon. The tray bubble is blue when Kōrero is ready, red while it records and amber while it transcribes, and the ō becomes a progress arc while it transcribes, so the state shows by shape as well as colour. Each bubble keeps at least 3:1 contrast on both light and dark taskbars.
 - **One system across the app** (v1.42). The sidebar is grouped into Capture, Library and Set up, with plain-English names. The dictation pill uses the same palette and shows when New Zealand English is on, a clock and a real Stop when hands-free, and the prompt it is cleaning up with.
-- **Quiet Instrument** (v1.33.0) — a true-neutral dark ladder with **one** accent, replacing the aurora-on-navy theme. The animated cyan/purple/pink background is gone: it was three competing hues, a permanently-promoted full-window compositing layer, and the loudest thing on every screen.
-- **Glass is chrome only.** Sidebar and toolbars keep the material; anything you _read_ sits on an opaque surface. Following Apple's own 2025–26 position that the material exists to bring focus to content, not to sit under it.
+- (Since superseded by Appearance, v1.56.) **Quiet Instrument** (v1.33.0) — a true-neutral dark ladder with **one** accent, replacing the aurora-on-navy theme. The animated cyan/purple/pink background is gone: it was three competing hues, a permanently-promoted full-window compositing layer, and the loudest thing on every screen.
+- (Since superseded by Appearance, v1.56.) **Glass is chrome only.** Sidebar and toolbars keep the material; anything you _read_ sits on an opaque surface. Following Apple's own 2025–26 position that the material exists to bring focus to content, not to sit under it.
 - **Typography on the ladder that exists** — the installed Aptos has exactly two faces (Regular and Bold), measured, so hierarchy comes from size, colour and space rather than from weights the renderer silently rounds. Aptos Display for large titles, tabular figures everywhere numbers tick, a 74ch measure on transcripts.
 - Keyboard-accessible focus ring expressed as an outline so it can never be clipped; subtle page transitions that honour `prefers-reduced-motion`.
-- Colour system unified on design tokens, with a complete light palette defined and ready (not yet switchable).
+- Colour system unified on design tokens, and the light palette became switchable in v1.56 (Appearance).
 
 ## Security & supply chain
 
-- **API keys stored in the OS keychain** (Windows Credential Manager), never written to disk in plaintext, with a one-time migration + pre-migration backup and clear failure surfacing.
+- **API keys stored in the OS keychain** (Windows Credential Manager), with a one-time migration and clear failure surfacing; the plain-text pre-migration backup is deleted once every key is safely stored (v1.55).
 - **Content-Security-Policy** added to the webview; **filesystem capability narrowed** to the app's own data directory.
 - **Signed updates** — the app installs an update only if its signature matches the public key built into it.
 - CI runs `cargo test --locked` and a frontend build on every push to `main`, with `clippy` as an advisory check. `src-tauri/deny.toml` holds the `cargo-deny` licence, source and advisory rules.

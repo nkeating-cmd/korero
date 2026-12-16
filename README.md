@@ -19,7 +19,7 @@ Current version: **v1.58.1** ([release notes](https://github.com/nkeating-cmd/ko
 ## What it does
 
 - **Dictate anywhere.** Press a shortcut, speak, and the text appears where your cursor is, in any app.
-- **Meetings without a bot.** Record both sides of a Teams, Zoom or Google Meet call, or everyone around a table. When you stop, Kōrero rebuilds the transcript, labels the speakers and writes the notes. Check the speaker labels before you rely on them: in testing, about a fifth of the speech was missed or given to the wrong speaker.
+- **Meetings without a bot.** Record both sides of a Teams, Zoom or Google Meet call, or everyone around a table. When you stop, Kōrero rebuilds the transcript, labels the speakers and writes the notes. Check the speaker labels before you rely on them: on public room recordings, about a fifth of the speech was missed or given to the wrong speaker, and accuracy on calls has not been measured yet.
 - **Choose the microphone and call audio.** Pick them before a meeting, or switch either one mid-meeting without losing your place. If a headset drops out, Kōrero moves to the Windows default and tells you.
 - **A crash doesn't lose a meeting.** Audio is written to disk as you record, and can be transcribed again at any time.
 - **AI that stays home.** New installs use AI on your own computer for notes and clean-up. Kōrero checks your hardware, suggests a model that fits, and downloads and tests it in one step. Cloud AI is optional, off until you turn it on, and labelled wherever text would leave your computer.
@@ -44,15 +44,15 @@ Screens from Kōrero 1.55 with invented demo data.
 
 ## What stays on your computer
 
-|                                         | Stays on your computer                          | Leaves it                                                             |
-| --------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------- |
-| Your voice and recordings               | Always                                          | Never                                                                 |
-| Transcripts and speaker labels          | Always                                          | Never                                                                 |
-| Notes, clean-up and audio-brief scripts | When you use local AI (Ollama, or Kōrero's own) | Only if you choose a cloud AI provider; Kōrero warns you first        |
-| Speech, speaker and voice models        | After the one-off download                      | The download itself                                                   |
-| Update check                            |                                                 | At start-up and every 6 hours, Kōrero asks GitHub for a newer version |
+|                                         | Stays on your computer                          | Leaves it                                                                                 |
+| --------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Your voice and recordings               | Always                                          | Never                                                                                     |
+| Transcripts and speaker labels          | Always                                          | Only if you choose a cloud AI provider for notes, clean-up or Ask; Kōrero warns you first |
+| Notes, clean-up and audio-brief scripts | When you use local AI (Ollama, or Kōrero's own) | Only if you choose a cloud AI provider; Kōrero warns you first                            |
+| Speech, speaker and voice models        | After the one-off download                      | The download itself                                                                       |
+| Update check                            |                                                 | At start-up and every 6 hours, Kōrero asks GitHub for a newer version                     |
 
-No telemetry, no account, no sign-in. A diagnostics report is sent only when you press the button, and holds settings and timings, never what you said.
+No telemetry, no account, no sign-in. A diagnostics report goes out only as an email you review and send yourself, and holds settings and timings, never what you said.
 
 **Tell people you are recording.** Kōrero makes no sound and shows nothing to the other people on a call. Let them know, and follow your organisation's rules on recording.
 
@@ -60,9 +60,9 @@ Kōrero has not been independently certified against any government security sta
 
 ## For IT, security and privacy teams
 
-- **Where data lives:** recordings, transcripts, notes and settings stay in the user's Windows profile (`%APPDATA%\com.kyt.korero`), unless the user picks another folder for recordings. Nothing is stored in a cloud account, because there isn't one.
-- **Network use:** speech-model downloads (from Handy's model host, checked against SHA-256 hashes), speaker, voice and local-AI downloads (from Hugging Face and pinned release files), the update check against GitHub Releases, and, only if a user turns it on, the cloud AI provider they choose.
-- **Updates:** installed only when the update's signature matches the public key built into the app. Kōrero installs an update by itself once the computer has been idle for 10 minutes and no recording is running. To deploy versions centrally instead, set the DWORD `DisableAutoInstall` = 1 under `HKLM\SOFTWARE\Policies\KYT\Korero`: users are still told about updates but nothing installs on its own.
+- **Where data lives:** recordings, transcripts, notes and settings stay in the user's Windows profile (`%APPDATA%\com.kyt.korero`), unless the user picks another folder for recordings; logs and Notes-page notes are in `%LOCALAPPDATA%\com.kyt.korero`. The portable edition keeps everything in a `Data` folder beside `korero.exe`. Nothing is stored in a cloud account, because there isn't one.
+- **Network use:** speech-model downloads (from Handy's model host and Kōrero's own GitHub release, checked against SHA-256 hashes), speaker, voice and local-AI downloads (from Hugging Face and pinned GitHub release files), local-AI models a user pulls through Ollama (from Ollama's library), an optional winget install of Ollama, the WebView2 runtime if Windows lacks it, the update check against GitHub Releases, and, only if a user turns it on, the cloud AI provider they choose.
+- **Updates:** installed only when the update's signature matches the public key built into the app. Kōrero installs an update by itself once the computer has been idle for 10 minutes and no recording is running. To deploy versions centrally instead, set the DWORD `DisableAutoInstall` = 1 under `HKLM\SOFTWARE\Policies\KYT\Korero`: users are still told about updates but nothing installs on its own. Users can also turn update checks off in Settings.
 - **Silent install:** the installer accepts `/S` for an unattended per-user install.
 - **Reporting a security problem:** privately, through GitHub, as [SECURITY.md](SECURITY.md) explains.
 - **Source:** all of it is here, under the MIT licence. Third-party components and model licences are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
@@ -111,7 +111,7 @@ and Linux, which Kōrero doesn't test.
 
 ## Help and feedback
 
-Kōrero is maintained by one person, so support is best effort. To report a security problem, follow [SECURITY.md](SECURITY.md): use GitHub's private reporting, not a public post.
+Kōrero is maintained by one person, so support is best effort. To report a security problem, follow [SECURITY.md](SECURITY.md): use GitHub's private reporting, not a public post. For anything else, use the contact under Help & about in the app.
 
 ## Licence & attribution
 
