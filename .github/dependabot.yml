@@ -9,3 +9,18 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # Added 15 Dec 2026 (SecUnit, Nic's go): app and Rust dependencies, weekly and grouped.
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "07:00", timezone: Pacific/Auckland }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 3
+    groups:
+      npm-minor-and-patch: { update-types: [minor, patch] }
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule: { interval: weekly, day: monday, time: "07:00", timezone: Pacific/Auckland }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 3
+    groups:
+      cargo-minor-and-patch: { update-types: [minor, patch] }
