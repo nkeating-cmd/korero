@@ -14,7 +14,7 @@
 set -euo pipefail
 
 dir="${1:-.github/workflows}"
-allowed="ci.yml playwright.yml verify-build.yml"
+allowed="ci.yml playwright.yml sbom.yml verify-build.yml"
 fail=0
 
 err() {

@@ -1,0 +1,192 @@
+# sbom: the bill of materials for this app (Kyt Security Standard AS-57, v1.3; engineering rule S17).
+# Canonical copy: kyt-dev-platform templates/sbom/sbom.yml. Copy it unchanged into a product repo; what differs per
+# repo lives in that repo's .kyt.yml (shipped_images, or [] plus ships_image_reason), never in this file.
+#
+# What it makes, as CycloneDX 1.6 JSON from Trivy (pinned by SHA-256, as in kriya's nightly-image-scan):
+#   <repo>-source.cdx.json   every locked dependency the repo ships (npm, pnpm, bun, cargo, pip lockfiles;
+#                            development-only packages left out, as Trivy does by default)
+#   <repo>-image-N.cdx.json  one per .kyt.yml shipped_images entry: the image built from that Dockerfile and target
+#                            at this commit, operating-system packages included
+#   summary.json             open advisories per file by severity, and how many have a fix
+# Where they live: the artifact "sbom" of every run (kept 90 days); on a published GitHub release, also as release
+# assets. The weekly run keeps the newest SBOM on the default branch under AS-57's 8 days even with no merges.
+#
+# Advisories never fail this run: AS-57 turns an open Critical or High into a security backlog item under the
+# AS-42 patch clock (SecUnit, from the sweep), and a security-only release is never blocked. The run DOES fail when
+# it cannot do its job: .kyt.yml declares nothing (AS-57 needs shipped_images, or [] with ships_image_reason), an
+# image does not build, Trivy's download fails its hash, or an SBOM is empty or does not describe what it names.
+# Actions are pinned to commit SHAs. The only write permission is contents: write, in the release job alone.
+name: sbom
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 16 * * 0" # Monday 05:41 New Zealand daylight time
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sbom-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sbom:
+    name: sbom / build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      REPO_NAME: ${{ github.event.repository.name }}
+      OUT: sbom
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+
+      # trivy_0.74.0_Linux-64bit.tar.gz, SHA-256 from the release's checksums file (the pin kriya's
+      # nightly-image-scan.yml has used since 7 Oct 2026).
+      - name: Install Trivy 0.74.0 at its pinned hash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"; cd "$RUNNER_TEMP"
+          curl -fsSLo trivy.tgz https://github.com/aquasecurity/trivy/releases/download/v0.74.0/trivy_0.74.0_Linux-64bit.tar.gz
+          echo "2ae6fe3ee734b7fdf11335663e18c75ea12dccc76062f09f164a3b0f8be4371a  trivy.tgz" | sha256sum -c -
+          tar -xzf trivy.tgz -C "$RUNNER_TEMP/bin" trivy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # AS-57: every app declares what it ships. No key at all is a failure, not "nothing ships".
+      - name: Read what this repo ships (.kyt.yml)
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, sys
+          import yaml
+          def fail(msg):
+              print("::error::AS-57: " + msg); sys.exit(1)
+          try:
+              data = yaml.safe_load(open(".kyt.yml", encoding="utf-8")) or {}
+          except FileNotFoundError:
+              fail("no .kyt.yml: declare shipped_images (or [] with ships_image_reason)")
+          if "shipped_images" not in data:
+              fail(".kyt.yml has no shipped_images key: declare the images this repo ships, or [] with ships_image_reason")
+          imgs = data.get("shipped_images") or []
+          if not imgs and not str(data.get("ships_image_reason") or "").strip():
+              fail("shipped_images is [] but ships_image_reason is empty")
+          norm = lambda p: os.path.normpath(p).replace("\\", "/")
+          out = []
+          for i, d in enumerate(imgs, 1):
+              df, tgt, ctx = str(d.get("dockerfile") or ""), str(d.get("target") or ""), str(d.get("context") or ".")
+              if not df or os.path.isabs(df) or norm(df).startswith("..") or os.path.isabs(ctx) or norm(ctx).startswith(".."):
+                  fail("shipped_images entry %d: dockerfile and context must be paths inside the repo" % i)
+              if tgt and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", tgt):
+                  fail("shipped_images entry %d: target %r is not a stage name" % (i, tgt))
+              if not os.path.isfile(df):
+                  fail("shipped_images entry %d: %s does not exist" % (i, df))
+              out.append({"n": i, "dockerfile": norm(df), "target": tgt, "context": norm(ctx)})
+          json.dump(out, open(os.path.join(os.environ["RUNNER_TEMP"], "images.json"), "w"))
+          print("shipped images: %d%s" % (len(out), "" if out else " (reason: %s)" % data.get("ships_image_reason")))
+          PY
+
+      - name: Source SBOM (locked dependencies)
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          f="$OUT/$REPO_NAME-source.cdx.json"
+          trivy fs --quiet --skip-version-check --format cyclonedx --output "$f" .
+          jq -e '.bomFormat == "CycloneDX" and (.components | type == "array")' "$f" > /dev/null \
+            || { echo "::error::$f is not a CycloneDX SBOM"; exit 1; }
+          echo "$f: $(jq '.components | length' "$f") components"
+
+      - name: Image SBOMs (one per shipped image, built at this commit)
+        run: |
+          set -euo pipefail
+          n_img=$(jq length "$RUNNER_TEMP/images.json")
+          for i in $(seq 0 $((n_img - 1))); do
+            df=$(jq -r ".[$i].dockerfile" "$RUNNER_TEMP/images.json")
+            tgt=$(jq -r ".[$i].target" "$RUNNER_TEMP/images.json")
+            ctx=$(jq -r ".[$i].context" "$RUNNER_TEMP/images.json")
+            tag="sbom-$REPO_NAME-$((i + 1)):${GITHUB_SHA::12}"
+            args=(-f "$df" -t "$tag")
+            [ -n "$tgt" ] && args+=(--target "$tgt")
+            echo "::group::docker build $df ${tgt:+(target $tgt)}"
+            docker build "${args[@]}" "$ctx"
+            echo "::endgroup::"
+            f="$OUT/$REPO_NAME-image-$((i + 1)).cdx.json"
+            trivy image --quiet --skip-version-check --format cyclonedx --output "$f" "$tag"
+            # The SBOM must describe this image and see its operating system, or it saw nothing.
+            jq -e --arg t "$tag" '.metadata.component.name == $t and ([.components[]? | select(.type == "operating-system")] | length > 0)' "$f" > /dev/null \
+              || { echo "::error::$f does not describe $tag with an operating system"; exit 1; }
+            jq --arg df "$df" --arg tgt "$tgt" '.metadata.properties += [{"name":"kyt:dockerfile","value":$df},{"name":"kyt:target","value":$tgt}]' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+            echo "$f: $(jq '.components | length' "$f") components"
+          done
+          # A repo that ships no image and has no locked dependency has an SBOM of nothing: say so, do not pass.
+          if [ "$n_img" -eq 0 ] && [ "$(jq '.components | length' "$OUT/$REPO_NAME-source.cdx.json")" -eq 0 ]; then
+            echo "::error::AS-57: no image is shipped and the source SBOM is empty (no lockfile Trivy can read)"; exit 1
+          fi
+
+      # Advisories by severity for each SBOM. Findings never fail the run (see the header); a scan error does.
+      - name: Open advisories by severity
+        run: |
+          set -euo pipefail
+          summary='[]'
+          for f in "$OUT"/*.cdx.json; do
+            r="$RUNNER_TEMP/$(basename "$f" .cdx.json).vuln.json"
+            trivy sbom --quiet --skip-version-check --scanners vuln --exit-code 0 --format json --output "$r" "$f"
+            row=$(jq --arg file "$(basename "$f")" --slurpfile bom "$f" '
+              [.Results[]?.Vulnerabilities[]?] | unique_by(.VulnerabilityID + "|" + .PkgName + "|" + .InstalledVersion) as $v
+              | {file: $file, components: ($bom[0].components | length),
+                 critical: ([$v[] | select(.Severity == "CRITICAL")] | length),
+                 high: ([$v[] | select(.Severity == "HIGH")] | length),
+                 medium: ([$v[] | select(.Severity == "MEDIUM")] | length),
+                 low: ([$v[] | select(.Severity == "LOW")] | length),
+                 fixable_critical: ([$v[] | select(.Severity == "CRITICAL" and (.FixedVersion // "") != "")] | length),
+                 fixable_high: ([$v[] | select(.Severity == "HIGH" and (.FixedVersion // "") != "")] | length),
+                 critical_high: [$v[] | select(.Severity == "CRITICAL" or .Severity == "HIGH")
+                   | {id: .VulnerabilityID, severity: .Severity, package: .PkgName, installed: .InstalledVersion, fixed: (.FixedVersion // "")}]}' "$r")
+            summary=$(jq --argjson row "$row" '. + [$row]' <<< "$summary")
+          done
+          jq -n --argjson files "$summary" --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" \
+            --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg trivy "0.74.0" \
+            '{control: "AS-57", repo: $repo, commit: $sha, ref: $ref, generated_at: $at, generator: ("trivy " + $trivy), format: "CycloneDX", files: $files}' \
+            > "$OUT/summary.json"
+          {
+            echo "## Bill of materials (AS-57): $GITHUB_REPOSITORY at ${GITHUB_SHA::12}"
+            echo
+            echo "| SBOM | Components | Critical | High | Medium | Low | Fixable critical / high |"
+            echo "|---|---|---|---|---|---|---|"
+            jq -r '.files[] | "| \(.file) | \(.components) | \(.critical) | \(.high) | \(.medium) | \(.low) | \(.fixable_critical) / \(.fixable_high) |"' "$OUT/summary.json"
+            echo
+            echo "Files are in this run's artifact **sbom**. An open Critical or High is a security backlog item under the AS-42 patch clock; it does not fail this run."
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.files[] | select(.critical + .high > 0) | "::warning::AS-57: \(.file) has \(.critical) critical and \(.high) high open advisories (\(.fixable_critical) / \(.fixable_high) fixable)"' "$OUT/summary.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: ${{ env.OUT }}/
+          if-no-files-found: error
+          retention-days: 90
+
+  # On a published release only: attach the same files to the release. The one job with a write permission.
+  release:
+    name: sbom / attach to release
+    needs: sbom
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Attach the SBOMs to the release
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n sbom -D sbom
+          ls sbom/*.cdx.json sbom/summary.json > /dev/null
+          gh release upload "$TAG" sbom/*.cdx.json sbom/summary.json -R "$GITHUB_REPOSITORY" --clobber
