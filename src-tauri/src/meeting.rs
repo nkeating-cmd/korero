@@ -1152,7 +1152,8 @@ pub async fn meeting_stop_capture(
 }
 
 /// v1.13.6: meeting recordings are kept this many days. Transcripts live in
-/// the meetings store and survive; only the bulky WAV audio is aged out.
+/// the meetings store and survive; only the bulky WAV audio is aged out, and
+/// (1.59) only once a saved meeting holds its transcript.
 const RECORDING_RETENTION_DAYS: u64 = 30;
 
 /// Delete meeting WAVs older than the retention window, plus any leftover
@@ -1164,54 +1165,38 @@ pub fn cleanup_old_recordings(app: &AppHandle) {
             RECORDING_RETENTION_DAYS * 24 * 60 * 60,
         ))
         .unwrap_or(std::time::UNIX_EPOCH);
-    let mut removed = 0u32;
-    // v1.24.0 (paths, risk R1 — CRITICAL): now that the recording folder can be
-    // user-chosen, the sweep must only ever touch files KŌRERO created. It
-    // previously deleted ANY old .wav in the folder — safe while app-private,
-    // silent data loss if pointed at Documents or a shared drive. Eligible:
-    //   - meeting-*.wav   (our capture naming) — aged out after retention
-    //   - test-*.wav      (device-test leftovers) — removed at any age
-    //   - audio-brief-*.mp3/.txt (v1.22.0 render artifacts) — aged out
-    // Both roots are swept so legacy recordings in the default folder still age.
-    let default_root = default_meetings_dir(app).ok();
-    for dir in recording_scan_roots(app) {
-        // Peer-review M3: any-age deletion of test-*.wav is safe only in the
-        // app-private default folder. In a USER-CHOSEN folder a file that
-        // happens to be named test-*.wav must get the normal 30-day age gate,
-        // never a zero-day delete (Kōrero's own device-test files written
-        // there still age out).
-        let is_default_root = default_root.as_deref() == Some(dir.as_path());
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let is_meeting_wav = name.starts_with("meeting-") && ext == "wav";
-            let is_test_wav = name.starts_with("test-") && ext == "wav";
-            let is_brief = name.starts_with("audio-brief-") && (ext == "mp3" || ext == "txt" || ext == "wav");
-            if !is_meeting_wav && !is_test_wav && !is_brief {
-                continue;
-            }
-            let too_old = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .map(|t| t < cutoff)
-                .unwrap_or(false);
-            if (too_old || (is_test_wav && is_default_root))
-                && std::fs::remove_file(&path).is_ok()
-            {
-                removed += 1;
-            }
-        }
+    let Ok(default_root) = default_meetings_dir(app) else {
+        return;
+    };
+    let roots = recording_scan_roots(app);
+    let mut removed =
+        crate::meeting_library::delete_waiting(&default_root, |p| is_deletable_recording(p, &roots));
+    // Kōrero 1.59: which recordings already have a saved transcript. Both roots are
+    // swept so legacy recordings in the default folder still age.
+    let transcribed = crate::meeting_library::transcribed_recordings(&default_root);
+    if transcribed.is_none() {
+        log::warn!("Meetings cleanup: the library can't be read, so no meeting audio is removed.");
+    }
+    for dir in &roots {
+        removed += crate::meeting_library::sweep(
+            dir,
+            *dir == default_root,
+            cutoff,
+            transcribed.as_ref(),
+        );
     }
     if removed > 0 {
         log::info!(
             "Meetings cleanup: removed {removed} recording(s) (retention {RECORDING_RETENTION_DAYS} days)."
         );
     }
+}
+
+/// A .wav inside one of the recording folders. Roots that fail to canonicalise are
+/// skipped, not fatal. `path` must already be canonical.
+fn is_deletable_recording(path: &std::path::Path, roots: &[PathBuf]) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("wav")
+        && roots.iter().filter_map(|d| d.canonicalize().ok()).any(|root| path.starts_with(&root))
 }
 
 /// Delete a saved meeting WAV (recovery list / freeing space). Refuses
@@ -1230,14 +1215,21 @@ pub async fn meeting_delete_recording(
     // v1.24.0 (paths): a recording may live in the active custom folder OR the
     // default folder (dual roots, decision D4). Same guard per root: canonical
     // prefix + .wav only. Roots that fail to canonicalise are skipped, not fatal.
-    let in_scope = recording_scan_roots(&app)
-        .iter()
-        .filter_map(|d| d.canonicalize().ok())
-        .any(|root| canon.starts_with(&root));
-    if !in_scope || canon.extension().and_then(|e| e.to_str()) != Some("wav") {
+    if !is_deletable_recording(&canon, &recording_scan_roots(&app)) {
         return Err("Refusing to delete a file outside the meetings folders.".to_string());
     }
-    std::fs::remove_file(&canon).map_err(|e| format!("Delete failed: {e}"))
+    std::fs::remove_file(&canon).map_err(|e| {
+        // Kōrero 1.59: something has it open (playback, antivirus). Its meeting may be
+        // gone already, so remember it rather than leave it behind for good.
+        let later = default_meetings_dir(&app)
+            .and_then(|d| crate::meeting_library::delete_later(&d, &canon).map_err(|e| e.to_string()));
+        match later {
+            Ok(()) => format!(
+                "The recording is in use, so Kōrero will delete it the next time it starts ({e})."
+            ),
+            Err(_) => format!("Delete failed: {e}"),
+        }
+    })
 }
 
 /// Transcribe a saved or imported audio file from disk.
@@ -3121,98 +3113,11 @@ async fn transcribe_stream_chunked(
 pub async fn meetings_store_load(app: AppHandle) -> Result<String, String> {
     // v1.24.0 (paths): the store is PINNED to the default app-private folder —
     // it must not follow a custom recording dir onto removable/synced drives.
-    let path = default_meetings_dir(&app)?.join("meetings.json");
-    match std::fs::read_to_string(&path) {
-        Ok(s) => Ok(s),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("Failed to read meetings store: {e}")),
-    }
+    crate::meeting_library::load(&default_meetings_dir(&app)?)
 }
 
-/// Serialise concurrent writers to the meetings store.
-///
-/// v1.29.0 (R-03): the temp filename used to be a fixed `meetings.json.tmp`
-/// with no lock, so two overlapping saves both create-and-truncate the SAME
-/// file and interleave their bytes — after which whichever renames first
-/// promotes the mixture. The frontend debounces at 500 ms, but a multi-megabyte
-/// store on a slow or synced disk can exceed that, and Tauri commands run
-/// concurrently. A unique temp name fixes the interleave; this mutex additionally
-/// makes the read-modify-write of the backup coherent.
-static MEETINGS_STORE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Write the meetings store durably: unique temp file, fsync, rename, fsync
-/// the directory, keeping one generation of backup.
-///
-/// v1.29.0 (R-03). The previous implementation was `fs::write` + `fs::rename`
-/// and its doc comment claimed a crash "can never truncate it". That was false
-/// in three independent ways, and the consequences are severe because meeting
-/// WAVs age out after 30 days — past that window this file is the ONLY copy of
-/// the transcript.
-///
-///  1. **No fsync.** `rename` makes the *directory entry* replacement atomic.
-///     It does nothing about whether the temp file's *data* reached stable
-///     storage. On power loss the entry can point at a zero-length file.
-///  2. **Shared temp name.** See the lock above.
-///  3. **No backup.** One bad write was terminal.
-///
-/// The zero-length outcome is the dangerous one, because the frontend used to
-/// treat an unreadable store as "no meetings" and then autosave over it — so a
-/// torn write became permanent erasure. That half is fixed in
-/// MeetingsSettings.tsx; this half stops the tear happening at all.
-fn write_meetings_store_durably(dir: &std::path::Path, json: &str) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let _guard = MEETINGS_STORE_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-    let path = dir.join("meetings.json");
-
-    // Unique per call: pid plus nanos. Two concurrent writers can no longer
-    // land in the same temp file.
-    let unique = format!(
-        "{}.{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let tmp = dir.join(format!("meetings.json.tmp.{unique}"));
-
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(json.as_bytes())?;
-        // The load-bearing line. Without it the bytes may still be in the page
-        // cache when the rename commits.
-        f.sync_all()?;
-    }
-
-    // Keep exactly one previous generation. Best-effort: a missing or
-    // unreadable current file must not stop the new one being written.
-    if path.exists() {
-        let backup = dir.join("meetings.json.bak");
-        let _ = std::fs::copy(&path, &backup);
-    }
-
-    if let Err(e) = std::fs::rename(&tmp, &path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-
-    // Durably record the rename itself. Opening a directory for sync is not
-    // supported on Windows, so this is a no-op there and a real barrier on
-    // Unix; the rename is still atomic either way.
-    #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-
-    Ok(())
-}
-
-/// Save the meetings metadata store durably. See `write_meetings_store_durably`
-/// for why "atomic rename" alone was not enough.
+/// Save the meetings metadata store durably, keeping copies (see `meeting_library`).
 #[tauri::command]
 #[specta::specta]
 pub async fn meetings_store_save(
@@ -3223,8 +3128,32 @@ pub async fn meetings_store_save(
     crate::commands::require_main_window(&caller)?;
     // v1.24.0 (paths): pinned to the default folder — see meetings_store_load.
     let dir = default_meetings_dir(&app)?;
-    write_meetings_store_durably(&dir, &json)
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    crate::meeting_library::save(&dir, &json, &today)
         .map_err(|e| format!("Failed to commit meetings store: {e}"))
+}
+
+/// Kōrero 1.59: a person deleted this meeting. Remove it from the library and from
+/// every copy kept beside it.
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_store_forget(
+    caller: tauri::Window,
+    app: AppHandle,
+    id: String,
+) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
+    crate::meeting_library::forget(&default_meetings_dir(&app)?, &id)
+}
+
+/// Kōrero 1.59: "Start with an empty library", for a library file that can't be
+/// read. The damaged file is renamed and kept.
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_store_set_aside(caller: tauri::Window, app: AppHandle) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    crate::meeting_library::set_aside(&default_meetings_dir(&app)?, &stamp)
 }
 
 // ---------------------------------------------------------------------------
@@ -3622,8 +3551,11 @@ mod text_guard_tests {
 
 #[cfg(test)]
 mod meetings_store_durability_tests {
-    use super::write_meetings_store_durably;
     use std::fs;
+
+    fn write_meetings_store_durably(dir: &std::path::Path, json: &str) -> std::io::Result<()> {
+        crate::meeting_library::save(dir, json, "2026-12-22")
+    }
 
     /// R-03. Before v1.29.0 the temp filename was a fixed `meetings.json.tmp`,
     /// so this test's second writer would have clobbered the first's temp file

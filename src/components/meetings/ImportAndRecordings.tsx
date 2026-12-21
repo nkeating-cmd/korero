@@ -118,7 +118,8 @@ export const RecordingsPanel: React.FC<{ c: MeetingsController }> = ({ c }) => (
     <h1 className="kx-title">Recordings & storage</h1>
     <p className="kx-meta mt-1 mb-5">
       Every meeting is written to disk while it records, so it can be recovered even if Kōrero
-      closed unexpectedly. Recordings are kept for 30 days.
+      closed unexpectedly. Audio is removed after 30 days once its meeting has a transcript. Audio
+      without one stays here until you delete it.
     </p>
 
     <section aria-labelledby="kx-recs" className="kx-card">

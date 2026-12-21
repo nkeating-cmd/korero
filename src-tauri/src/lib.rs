@@ -21,6 +21,7 @@ mod meeting; // Kōrero (v1.13.0): meeting recorder (mic + system loopback)
 mod meeting_capture; // Kōrero (v1.13.2, Phase A): streaming-to-disk meeting capture
 #[cfg(windows)]
 mod meeting_capture_wasapi; // Kōrero (v1.13.6): native WASAPI loopback for "Others"
+mod meeting_library; // Kōrero 1.59: the library on disk, its copies, the audio sweep
 mod meeting_devices; // Kōrero 1.58: meeting device choices (by endpoint ID)
 mod meeting_sink; // Kōrero 1.58: meeting Sink + replaceable Source
 mod doctor; // Kōrero 1.49 (B10): "Check local AI"
@@ -670,6 +671,8 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             // Kōrero fork (v1.13.4): meetings metadata store on disk.
             meeting::meetings_store_load,
             meeting::meetings_store_save,
+            meeting::meetings_store_forget, // Kōrero 1.59
+            meeting::meetings_store_set_aside, // Kōrero 1.59
             // Kōrero fork (v1.13.5): capture diagnostics (meters + device test).
             meeting::meeting_capture_devices,
             meeting::meeting_test_capture,
@@ -1051,8 +1054,8 @@ pub fn run(cli_args: CliArgs) {
             app.manage(TranscriptionCoordinator::new(app_handle.clone()));
             // Kōrero (v1.13.0): meeting recorder singleton (mic + system loopback).
             app.manage(std::sync::Arc::new(meeting::MeetingRecorder::new()));
-            // Kōrero (v1.13.6): age out meeting WAVs past the 30-day retention
-            // window + any orphaned device-test files.
+            // Kōrero (v1.13.6): age out transcribed meeting WAVs past the 30-day
+            // retention window + any orphaned device-test files.
             meeting::cleanup_old_recordings(app.handle());
             // Kōrero (v1.16.0): one-shot update notification (fork repo only;
             // delayed 8 s; silent on any failure).

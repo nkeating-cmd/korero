@@ -891,6 +891,22 @@ async meetingsStoreSave(json: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async meetingsStoreForget(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_store_forget", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingsStoreSetAside() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_store_set_aside") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async meetingCaptureDevices() : Promise<Result<{ mic: string; system: string }, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_capture_devices") };

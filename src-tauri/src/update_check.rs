@@ -66,7 +66,7 @@ pub async fn install_update(caller: tauri::Window, app: AppHandle) -> Result<(),
 
 /// The error the Install button gets while Kōrero is busy. The frontend
 /// matches this exact text and shows its own translated message.
-pub const INSTALL_BUSY: &str = "Finish your meeting first";
+pub const INSTALL_BUSY: &str = "Kōrero is still working";
 
 /// Kōrero 1.58: the one busy rule for installing, shared by the Install button
 /// and the automatic install.
@@ -496,12 +496,31 @@ mod tests {
             assert_eq!(BUSY.load(Ordering::SeqCst), before + 2);
         }
         assert_eq!(BUSY.load(Ordering::SeqCst), before);
+
+        // Kōrero 1.59: the rebuild after a meeting counts too. In this test, not its
+        // own: the counter is shared and tests run side by side.
+        let run = crate::diarise::RunGuard::claim().unwrap();
+        assert_eq!(BUSY.load(Ordering::SeqCst), before + 1);
+        assert!(crate::diarise::RunGuard::claim().is_err(), "one at a time");
+        drop(run);
+        assert_eq!(BUSY.load(Ordering::SeqCst), before);
+        let again = crate::diarise::RunGuard::claim();
+        assert!(again.is_ok());
+        drop(again);
+
+        // And all three commands go through it.
+        let src = include_str!("diarise.rs").replace("\r\n", "\n");
+        for f in ["meeting_separate_speakers", "meeting_room_transcript", "meeting_call_transcript"] {
+            let body = &src[src.find(&format!("pub async fn {f}(")).unwrap()..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            assert!(body.contains("let _running = RunGuard::claim()?;"), "{f}");
+        }
     }
 
     #[test]
     fn manual_install_refused_while_busy() {
         assert_eq!(install_allowed(true), Err(INSTALL_BUSY.to_string()));
-        assert_eq!(INSTALL_BUSY, "Finish your meeting first");
+        assert_eq!(INSTALL_BUSY, "Kōrero is still working");
         assert_eq!(install_allowed(false), Ok(()));
     }
 

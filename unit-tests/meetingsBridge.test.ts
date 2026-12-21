@@ -35,6 +35,12 @@ function fakeStore(initial: Doc[], delayMs = 0) {
       s.doc = json;
       return { ok: true as const };
     },
+    forget: async (id: string) => {
+      await wait();
+      s.log.push(`forget:${id}`);
+      s.doc = JSON.stringify((JSON.parse(s.doc) as Doc[]).filter((m) => m.id !== id));
+      return { ok: true as const };
+    },
   };
   const read = () => JSON.parse(s.doc) as Doc[];
   return { s, io, read };
@@ -69,6 +75,15 @@ const loadInto = async (
 };
 
 describe("meetingsBridge", () => {
+  test("a deletion waits for the save before it, so that save can't bring it back", async () => {
+    const { s, io, read } = fakeStore([{ id: "a" }], 2);
+    const bridge = createMeetingsBridge(io);
+    void bridge.save(JSON.stringify([{ id: "a" }, { id: "b" }]));
+    await bridge.forget("a");
+    expect(s.log).toEqual(["save", "forget:a"]);
+    expect(read()).toEqual([{ id: "b" }]);
+  });
+
   test("with no view, a patch is read-modify-written to disk", async () => {
     const { io, read } = fakeStore([{ id: "a", processed: "" }, { id: "b" }]);
     const bridge = createMeetingsBridge(io);

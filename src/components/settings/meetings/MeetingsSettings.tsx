@@ -8,6 +8,8 @@ import { MeetingsLibrary } from "../../meetings/MeetingsLibrary";
 import { MeetingView } from "../../meetings/MeetingView";
 import { LiveMeetingView } from "../../meetings/LiveMeetingView";
 import { ImportPanel, RecordingsPanel } from "../../meetings/ImportAndRecordings";
+import { commands } from "@/bindings";
+import { LIBRARY_DAMAGED } from "../../../stores/meetingsBridge";
 import { useMeetingsController, type MeetingsController } from "./useMeetingsController";
 
 /**
@@ -40,20 +42,38 @@ const useElementWidth = (ref: React.RefObject<HTMLElement | null>) => {
   return width;
 };
 
-const LoadErrorBanner: React.FC<{ error: string }> = ({ error }) => (
-  <div role="alert" className="kx-banner kx-banner-bad mx-8 mt-5">
-    <TriangleAlert size={18} />
-    <div className="flex-1 min-w-0">
-      <p className="font-semibold">Couldn’t read your saved meetings</p>
-      <p className="mt-1">
-        Your meetings are still on disk — nothing has been deleted, and Kōrero will not overwrite
-        the file while this message is showing. This is usually a file briefly locked by antivirus
-        or cloud sync. Close and reopen Kōrero to try again.
-      </p>
-      <p className="kx-mono text-[12px] mt-2 break-all opacity-80">{error}</p>
+const LoadErrorBanner: React.FC<{ c: MeetingsController; error: string }> = ({ c, error }) => {
+  const damaged = error.startsWith(LIBRARY_DAMAGED);
+  return (
+    <div role="alert" className="kx-banner kx-banner-bad mx-8 mt-5">
+      <TriangleAlert size={18} />
+      <div className="flex-1 min-w-0">
+        <p className="font-semibold">Couldn’t read your saved meetings</p>
+        <p className="mt-1">
+          {damaged
+            ? "Nothing has been deleted, and Kōrero will not overwrite the file while this message is showing. Kōrero keeps up to 14 dated copies of your library in the meetings folder, inside its data folder. To go back to one, close Kōrero and rename that copy to meetings.json."
+            : "Your meetings are still on disk — nothing has been deleted, and Kōrero will not overwrite the file while this message is showing. This is usually a file briefly locked by antivirus or cloud sync."}
+        </p>
+        <p className="kx-mono text-[12px] mt-2 break-all opacity-80">{error}</p>
+        <div className="flex flex-wrap gap-2 mt-3">
+          <button type="button" className="kx-btn kx-btn-sm" onClick={c.retryLoad}>
+            Try again
+          </button>
+          {damaged && (
+            <>
+              <button type="button" className="kx-btn kx-btn-sm" onClick={() => void commands.openAppDataDir()}>
+                Open the data folder
+              </button>
+              <button type="button" className="kx-btn kx-btn-ghost kx-btn-sm" onClick={c.startWithEmptyLibrary}>
+                Start with an empty library
+              </button>
+            </>
+          )}
+        </div>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 const EmptyState: React.FC<{ c: MeetingsController }> = ({ c }) => {
   const starting = useRecorder((s) => s.starting);
@@ -212,7 +232,7 @@ export const MeetingsSettings: React.FC = () => {
       {showLibrary && <MeetingsLibrary c={libraryC} wide={narrow} />}
       {showDetail && (
         <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-          {c.storeLoadError && <LoadErrorBanner error={c.storeLoadError} />}
+          {c.storeLoadError && <LoadErrorBanner c={c} error={c.storeLoadError} />}
           {detail}
         </div>
       )}

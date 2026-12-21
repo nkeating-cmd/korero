@@ -283,7 +283,7 @@ export const HealthPanel: React.FC<{ meetings: Meeting[] | null }> = ({ meetings
               try {
                 const r = await commands.installUpdate();
                 if (r.status === "error")
-                  toast.error(isInstallBusy(r.error) ? t("footer.updateFinishMeetingFirst") : r.error);
+                  toast.error(isInstallBusy(r.error) ? t("footer.updateStillWorking") : r.error);
               } finally {
                 setInstalling(false);
               }
