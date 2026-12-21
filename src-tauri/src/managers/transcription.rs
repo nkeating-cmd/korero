@@ -538,18 +538,11 @@ impl TranscriptionManager {
     /// Kōrero 1.59 (N1): the engine, for one job. `is_loading` is never held
     /// while waiting: a dictation that starts meanwhile must not block on it.
     fn borrow_engine(&self) -> Result<Lease<'_, LoadedEngine>> {
-        self.wait_for_load();
-        let mut got = self.engine.checkout(ENGINE_WAIT);
-        // Never loaded, unloaded, or lost to another job's panic. Twice, because
-        // "unload immediately" after another job can take it between the two steps.
-        for _ in 0..2 {
-            if !matches!(got, Err(NoEngine::Empty)) {
-                break;
-            }
-            self.initiate_model_load();
-            self.wait_for_load();
-            got = self.engine.checkout(ENGINE_WAIT);
-        }
+        let got = self.engine.borrow(
+            ENGINE_WAIT,
+            || self.wait_for_load(),
+            || self.initiate_model_load(),
+        );
         got.map_err(|why| match why {
             NoEngine::Empty => anyhow::anyhow!("Model is not loaded for transcription."),
             NoEngine::TimedOut => {

@@ -141,6 +141,49 @@ mod win_clip {
     }
 }
 
+/// Kōrero 1.59: dictated words left on the clipboard because they could not be put at
+/// the cursor. Like a paste, they stay out of Windows' clipboard history and cloud copy.
+pub fn leave_on_clipboard(app: &AppHandle, text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _ = app;
+        win_clip::write_transient(text, false)
+    }
+    #[cfg(not(windows))]
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
+}
+
+/// The last late dictation left on the clipboard, and when.
+static LATE_COPY: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+/// Within this time a second late dictation is added to the first instead of replacing it.
+const LATE_TOGETHER: Duration = Duration::from_secs(60);
+
+/// What to put on the clipboard: `text`, after the late words of a moment ago if they
+/// are still there. Two dictations that waited for the same work arrive together.
+fn with_earlier_late(on_clipboard: Option<&str>, earlier: Option<(&str, Duration)>, text: &str) -> String {
+    match earlier {
+        Some((words, ago)) if ago < LATE_TOGETHER && on_clipboard == Some(words) => {
+            format!("{}\n{text}", words.trim_end())
+        }
+        _ => text.to_string(),
+    }
+}
+
+/// A dictation that was ready late, in a window the person has left.
+pub fn leave_late_words(app: &AppHandle, text: &str) -> Result<(), String> {
+    let mut last = LATE_COPY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = app.clipboard().read_text().ok();
+    let all = with_earlier_late(
+        now.as_deref(),
+        last.as_ref().map(|(words, at)| (words.as_str(), at.elapsed())),
+        text,
+    );
+    leave_on_clipboard(app, &all)?;
+    *last = Some((all, std::time::Instant::now()));
+    Ok(())
+}
+
 /// Attempts to send a key combination using Linux-native tools.
 /// Returns `Ok(true)` if a native tool handled it, `Ok(false)` to fall back to enigo.
 #[cfg(target_os = "linux")]
@@ -739,6 +782,16 @@ pub fn paste(text: String, app_handle: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_late_dictation_joins_the_first_while_it_is_still_there() {
+        let s = Duration::from_secs;
+        assert_eq!(with_earlier_late(Some("A. "), Some(("A. ", s(5))), "B."), "A.\nB.");
+        assert_eq!(with_earlier_late(Some("other"), Some(("A.", s(5))), "B."), "B.", "copied over");
+        assert_eq!(with_earlier_late(None, Some(("A.", s(5))), "B."), "B.", "an image, say");
+        assert_eq!(with_earlier_late(Some("A."), Some(("A.", LATE_TOGETHER)), "B."), "B.", "long done with");
+        assert_eq!(with_earlier_late(Some("A."), None, "B."), "B.", "not ours");
+    }
 
     /// Run by hand (it borrows the real clipboard for a moment and puts the
     /// text back): the transient write carries the history and cloud marks.

@@ -32,6 +32,13 @@ describe("saveGate", () => {
     expect(g.needsFinalSave("[2]")).toBe(false);
   });
 
+  test("an edit undone while its save is in the queue: closing puts the old one back", () => {
+    const g = createSaveGate();
+    g.loaded("[1]");
+    g.queued("[2]");
+    expect(g.needsFinalSave("[1]")).toBe(true);
+  });
+
   test("a failed save is tried again, unless a newer one is queued", () => {
     const g = createSaveGate();
     g.queued("[1]");

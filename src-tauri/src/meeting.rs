@@ -2555,7 +2555,7 @@ pub(crate) fn transcribe_retrying(tm: &TranscriptionManager, samples: Vec<f32>) 
                 "Transcription failed with the model unloaded ({first}); reloading and \
                  retrying once."
             );
-            tm.initiate_model_load();
+            // `transcribe` loads it.
             tm.transcribe(samples).map_err(|e| e.to_string())
         }
     }

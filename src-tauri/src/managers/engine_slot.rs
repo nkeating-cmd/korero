@@ -115,42 +115,46 @@ impl<E> EngineSlot<E> {
         }
     }
 
-    /// Borrow the engine for one job, waiting its turn while others have it.
-    pub(crate) fn checkout(&self, limit: Duration) -> Result<Lease<'_, E>, NoEngine> {
-        let deadline = Instant::now() + limit;
+    /// Join the queue. The place is kept until the job has the engine or gives up,
+    /// so jobs that wait for a model to load are still served in order.
+    fn join(&self) -> Place<'_, E> {
         let mut g = self.lock();
         let ticket = g.next_ticket;
         g.next_ticket += 1;
         g.queue.push_back(ticket);
-        let got = loop {
-            if matches!(g.state, State::Empty) {
-                break Err(NoEngine::Empty);
+        Place { slot: self, ticket }
+    }
+
+    /// Borrow the engine for one job, waiting its turn while others have it, and
+    /// loading it if it isn't there: never loaded, unloaded, or lost to another
+    /// job's panic. `wait_for_load` returns once no load is running; `load` starts one.
+    pub(crate) fn borrow(
+        &self,
+        limit: Duration,
+        wait_for_load: impl Fn(),
+        load: impl Fn(),
+    ) -> Result<Lease<'_, E>, NoEngine> {
+        let place = self.join();
+        wait_for_load();
+        // Twice, because the person can unload it between the load and our turn.
+        for _ in 0..2 {
+            match place.checkout(limit) {
+                Err(NoEngine::Empty) => {}
+                done => return done,
             }
-            if g.queue.front() == Some(&ticket) && matches!(g.state, State::Ready(_)) {
-                if let State::Ready(e) = std::mem::replace(&mut g.state, State::Busy) {
-                    break Ok(e);
-                }
+            load();
+            wait_for_load();
+            if !self.is_loaded() {
+                // It can't be loaded. Trying again would only say so again.
+                return Err(NoEngine::Empty);
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break Err(NoEngine::TimedOut);
-            }
-            g = self
-                .changed
-                .wait_timeout(g, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-        };
-        g.queue.retain(|t| *t != ticket);
-        let generation = g.generation;
-        drop(g);
-        // The next in the queue may have been waiting for this one to leave it.
-        self.changed.notify_all();
-        got.map(|engine| Lease {
-            slot: self,
-            engine: Some(engine),
-            generation,
-        })
+        }
+        place.checkout(limit)
+    }
+
+    #[cfg(test)]
+    fn checkout(&self, limit: Duration) -> Result<Lease<'_, E>, NoEngine> {
+        self.join().checkout(limit)
     }
 
     /// End a job. True if the slot was still this job's to change.
@@ -168,6 +172,52 @@ impl<E> EngineSlot<E> {
         drop(g);
         self.changed.notify_all();
         true
+    }
+}
+
+/// A place in the queue. Dropping it lets the next one through.
+struct Place<'a, E> {
+    slot: &'a EngineSlot<E>,
+    ticket: u64,
+}
+
+impl<'a, E> Place<'a, E> {
+    /// Wait for this place's turn. An empty slot is reported at once, whoever is
+    /// first, so that somebody loads the engine.
+    fn checkout(&self, limit: Duration) -> Result<Lease<'a, E>, NoEngine> {
+        let deadline = Instant::now() + limit;
+        let mut g = self.slot.lock();
+        loop {
+            if matches!(g.state, State::Empty) {
+                return Err(NoEngine::Empty);
+            }
+            if g.queue.front() == Some(&self.ticket) && matches!(g.state, State::Ready(_)) {
+                if let State::Ready(engine) = std::mem::replace(&mut g.state, State::Busy) {
+                    return Ok(Lease {
+                        slot: self.slot,
+                        engine: Some(engine),
+                        generation: g.generation,
+                    });
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(NoEngine::TimedOut);
+            }
+            g = self
+                .slot
+                .changed
+                .wait_timeout(g, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+impl<E> Drop for Place<'_, E> {
+    fn drop(&mut self) {
+        self.slot.lock().queue.retain(|t| *t != self.ticket);
+        self.slot.changed.notify_all();
     }
 }
 
@@ -299,6 +349,57 @@ mod tests {
             l.give_back();
             jobs.into_iter().for_each(|j| j.join().unwrap());
         }
+    }
+
+    /// Two dictations made while the model loads are pasted in the order they were made.
+    #[test]
+    fn jobs_that_wait_for_a_load_keep_their_order() {
+        for _ in 0..20 {
+            let s = Arc::new(EngineSlot::<Vec<usize>>::new());
+            let loading = Arc::new((Mutex::new(true), Condvar::new()));
+            let mut jobs = vec![];
+            for n in 0..4usize {
+                let (s2, l2) = (s.clone(), loading.clone());
+                jobs.push(std::thread::spawn(move || {
+                    let wait = || {
+                        let mut on = l2.0.lock().unwrap();
+                        while *on {
+                            on = l2.1.wait(on).unwrap();
+                        }
+                        drop(on);
+                        // The later a job asked, the sooner it is back from the wait.
+                        std::thread::sleep(Duration::from_millis(3 * (4 - n as u64)));
+                    };
+                    let mut l = s2.borrow(LONG, wait, || {}).ok().unwrap();
+                    l.engine().push(n);
+                    l.give_back();
+                }));
+                let t = Instant::now();
+                while s.lock().queue.len() <= n {
+                    assert!(t.elapsed() < LONG);
+                    std::thread::yield_now();
+                }
+            }
+            s.set(vec![]);
+            *loading.0.lock().unwrap() = false;
+            loading.1.notify_all();
+            jobs.into_iter().for_each(|j| j.join().unwrap());
+            assert_eq!(*s.checkout(LONG).ok().unwrap().engine(), [0, 1, 2, 3]);
+        }
+    }
+
+    #[test]
+    fn an_empty_slot_is_loaded_once_and_a_load_that_fails_is_not_repeated() {
+        let s = EngineSlot::new();
+        let loads = AtomicUsize::new(0);
+        let failing = || drop(loads.fetch_add(1, Ordering::SeqCst));
+        assert_eq!(s.borrow(LONG, || {}, failing).err(), Some(NoEngine::Empty));
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert!(s.lock().queue.is_empty(), "no place left behind");
+        let l = s.borrow(LONG, || {}, || s.set(5)).ok().unwrap();
+        assert!(s.lock().queue.is_empty());
+        l.give_back();
+        assert!(s.is_loaded());
     }
 
     #[test]

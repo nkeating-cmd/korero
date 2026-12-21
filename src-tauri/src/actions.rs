@@ -21,7 +21,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::Manager;
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_clipboard_manager::ClipboardExt;
 
 #[derive(Clone, serde::Serialize)]
 struct RecordingErrorEvent {
@@ -999,7 +998,7 @@ impl ShortcutAction for TranscribeAction {
                                 stop_time.elapsed(),
                                 window,
                                 crate::window_info::foreground_window(),
-                            ) && ah.clipboard().write_text(processed.final_text.clone()).is_ok()
+                            ) && crate::clipboard::leave_late_words(&ah, &processed.final_text).is_ok()
                             {
                                 info!("Dictation was ready late and the window had changed: copied");
                                 utils::show_overlay_notice(&ah, "notice-late-copied", 8000);
@@ -1029,10 +1028,11 @@ impl ShortcutAction for TranscribeAction {
                                             // Put the text on the clipboard and say so on the
                                             // pill, which is what you are looking at; the main
                                             // window is usually hidden in the tray.
-                                            let copied = ah_clone
-                                                .clipboard()
-                                                .write_text(fallback_text)
-                                                .is_ok();
+                                            let copied = crate::clipboard::leave_on_clipboard(
+                                                &ah_clone,
+                                                &fallback_text,
+                                            )
+                                            .is_ok();
                                             let _ = ah_clone.emit("paste-error", copied);
                                             if copied {
                                                 utils::show_overlay_notice(

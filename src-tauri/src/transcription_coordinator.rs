@@ -149,6 +149,9 @@ impl TranscriptionCoordinator {
                                 last_press = Some(now);
                                 if is_late_stop(&mut lost_at, now) {
                                     debug!("Press for '{binding_id}' was the stop of a dictation that had finished");
+                                    // Pressing to start again looks the same as pressing to
+                                    // stop, so say why nothing started.
+                                    crate::utils::show_overlay_notice(&app, "notice-mic-lost", 4000);
                                     continue;
                                 }
                                 last_was_ptt = push_to_talk;

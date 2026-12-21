@@ -2,12 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { finishMeeting } from "../src/stores/finishMeeting";
 import type { CallRebuildOutcome } from "../src/stores/meetingJobsStore";
 
-const run = async (outcomes: CallRebuildOutcome[] | null, idle = [true, true, true, true], notes = true) => {
+const run = async (outcomes: CallRebuildOutcome[] | null, idle = [true, true, true, true], notes = true, answers: ("busy" | "done")[] = []) => {
   const did: string[] = [];
   let i = 0;
   await finishMeeting({
     rebuild: outcomes && (async () => { did.push("rebuild"); return outcomes[Math.min(i++, outcomes.length - 1)]; }),
-    notesFromLive: notes ? async () => void did.push("notes") : null,
+    notesFromLive: notes ? async () => { did.push("notes"); return answers.shift() ?? "done"; } : null,
     whenIdle: async () => idle.shift() ?? true,
     skipped: (why) => void did.push(`skipped: ${why}`),
   });
@@ -31,6 +31,12 @@ describe("finishing a meeting after Stop", () => {
   });
   test("notes that are off stay off, whatever the rebuild did", async () => {
     expect(await run(["failed"], undefined, false)).toEqual(["rebuild"]);
+  });
+  test("another job getting in first does not lose the notes", async () => {
+    expect(await run(["failed"], undefined, true, ["busy"])).toEqual(["rebuild", "notes", "notes"]);
+    const did = await run(["failed"], undefined, true, ["busy", "busy", "busy"]);
+    expect(did.slice(0, 4)).toEqual(["rebuild", "notes", "notes", "notes"]);
+    expect(did[4]).toStartWith("skipped: The notes were not written");
   });
   test("waiting too long for the notes is said, not silent", async () => {
     // One wait after the failed rebuild, before the notes.
