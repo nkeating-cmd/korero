@@ -139,6 +139,13 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
+      # Kōrero 1.59: the unit tests and lint used to run only on a developer's
+      # machine, so a broken one could merge with every check green.
+      - name: Frontend lint + unit tests
+        run: |
+          bun run lint
+          bun run test:unit
+
       # Non-fatal: the runner's stable clippy is newer than the local
       # toolchain and raises lints across UPSTREAM Handy files we deliberately
       # do not rewrite (recorder.rs, text.rs, commands/audio.rs, ...).

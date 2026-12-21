@@ -45,12 +45,6 @@ ignore = [
     { id = "RUSTSEC-2026-0194", reason = "quick-xml via macOS-only plist + Linux wayland-scanner; not in the Windows NSIS binary" },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml via macOS-only plist + Linux wayland-scanner; no untrusted-XML surface" },
     # Korero 1.54.1 (2026-11-29, dependency round): what is left after the fixes.
-    # libsqlite3-sys 0.35 (SQLite before 3.54): the fix is libsqlite3-sys 0.39, a
-    # rusqlite major upgrade. The attack needs the victim to open a crafted
-    # database plus a -wal file of a different page size; Korero opens only its
-    # own history.db in its app data folder. Revisit with the rusqlite upgrade,
-    # or by 2027-01-31.
-    { id = "RUSTSEC-2026-0459", reason = "SQLite page-cache read needs a crafted db + wal pair; Korero opens only its own history.db; fix is a rusqlite major" },
     # chrono: marked unmaintained, no maintained release to move to; a direct
     # dependency (dates and times only, no untrusted parsing). Revisit by
     # 2027-02-28: replace with `time` or `jiff` if no maintainer returns.
