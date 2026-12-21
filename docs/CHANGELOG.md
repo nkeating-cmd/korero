@@ -2,6 +2,29 @@
 
 The full notes for each release are on the [Releases page](https://github.com/nkeating-cmd/korero/releases). This file lists what changed from 1.58 on.
 
+## 1.59.0 (22 Dec 2026)
+
+Nothing you say is lost.
+
+**Dictation**
+
+- You can dictate while Kōrero is transcribing something else, such as the rebuild after a call or an imported file. The dictation waits its turn; it used to fail with nothing pasted.
+- If the microphone disconnects while you are dictating, Kōrero finishes with what you had already said. It used to throw it away.
+- When a dictation gives no text, the pill says why: it failed (and the audio is in History), no speech was heard, the microphone disconnected, or a meeting is being recorded.
+
+**Meetings**
+
+- Kōrero keeps a dated copy of your meeting library for each of the last 14 days you changed it. Opening Meetings no longer rewrites the library.
+- A blank or damaged library is reported, not shown as "no meetings", and you can set it aside and start again without losing the file.
+- Deleting a meeting removes it from those copies too.
+- Meeting audio is removed after 30 days only once its meeting has a transcript. Audio without one stays until you delete it.
+- If the speaker-by-speaker transcript of an in-room meeting can't be made, the notes are written from the live transcript.
+- An update never restarts Kōrero while a transcript is being rebuilt.
+
+**Under the hood**
+
+- The frontend tests and lint run on every pull request.
+
 ## 1.58.1 (16 Dec 2026)
 
 **Meetings**
