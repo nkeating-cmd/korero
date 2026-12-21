@@ -780,6 +780,11 @@
     "cleanupLate": "Pasted as spoken · clean-up continues",
     "noMic": "No microphone found",
     "micBlocked": "Microphone is blocked",
+    "micLost": "Microphone disconnected",
+    "failedSaved": "Couldn't transcribe · retry in History",
+    "failed": "Couldn't transcribe that",
+    "noSpeech": "No speech heard",
+    "inMeeting": "A meeting is being recorded",
     "fix": "Fix",
     "fixHint": "Open the microphone settings in Kōrero"
   },

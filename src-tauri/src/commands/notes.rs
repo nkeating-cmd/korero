@@ -59,6 +59,8 @@ pub async fn note_stop_dictation(
     post_process: bool,
 ) -> Result<String, String> {
     crate::commands::require_main_window(&caller)?;
+    // Kōrero 1.59: a rebuild lets these words go first.
+    let waiting = crate::managers::engine_slot::PersonWaiting::new();
     let samples = match recording_manager.stop_recording(NOTE_BINDING) {
         Some(s) => s,
         None => return Ok(String::new()),
@@ -74,6 +76,7 @@ pub async fn note_stop_dictation(
         .await
         .map_err(|e| format!("Transcription task failed: {e}"))?
         .map_err(|e| e.to_string())?;
+    drop(waiting);
 
     if raw.trim().is_empty() {
         return Ok(String::new());
