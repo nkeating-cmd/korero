@@ -25,4 +25,4 @@ Third-party services you choose to connect (cloud AI clean-up providers such as 
 - Speech recognition, speaker labels, voice reading and (with Ollama) AI clean-up run on your computer.
 - Nothing is sent to a cloud service unless you choose a cloud AI provider and add its API key. A new install starts on the local provider.
 - API keys are kept in the Windows Credential Manager, not in Kōrero's settings file.
-- Updates are signed; Kōrero refuses an update whose signature does not match its key.
+- Updates are signed; Kōrero refuses an update whose signature does not match its key. [How the key is replaced](docs/UPDATE-KEY-ROTATION.md).
