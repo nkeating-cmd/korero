@@ -21,6 +21,7 @@ const PLAIN_NOTICES = {
   "notice-no-speech": "overlay.noSpeech",
   "notice-mic-lost": "overlay.micLost",
   "notice-in-meeting": "overlay.inMeeting",
+  "notice-late-copied": "overlay.lateCopied",
 } as const;
 const plainNotice = (s: OverlayState): string | undefined => (PLAIN_NOTICES as Record<string, string>)[s];
 

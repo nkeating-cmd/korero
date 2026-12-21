@@ -785,6 +785,7 @@
     "failedSaved": "Failed · retry in History",
     "failed": "Couldn't transcribe that",
     "noSpeech": "No speech heard",
+    "lateCopied": "Ready · Ctrl+V to paste",
     "inMeeting": "A meeting is being recorded",
     "fix": "Fix",
     "fixHint": "Open the microphone settings in Kōrero"

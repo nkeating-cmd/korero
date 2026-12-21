@@ -142,7 +142,7 @@ fn create_audio_recorder(
             let app_handle = app_handle.clone();
             move || {
                 if let Some(c) = app_handle.try_state::<crate::TranscriptionCoordinator>() {
-                    c.notify_finish_active();
+                    c.notify_microphone_lost();
                 }
             }
         });
@@ -419,20 +419,18 @@ impl AudioRecordingManager {
             self.lost_mid_recording.store(false, Ordering::SeqCst);
             // Kōrero 1.59 (N2): a stream whose device went away still counts as
             // open. Close it, so it is opened again (always-on included).
-            let lost = self.stream_lost();
-            if lost {
+            if self.stream_lost() {
                 info!("The microphone stream had ended; opening it again");
                 self.stop_microphone_stream();
             }
-            // Ensure microphone is open in on-demand mode
-            if lost || matches!(*self.mode.lock().unwrap(), MicrophoneMode::OnDemand) {
-                // Cancel any pending lazy close
-                self.close_generation.fetch_add(1, Ordering::SeqCst);
-                if let Err(e) = self.start_microphone_stream() {
-                    let msg = format!("{e}");
-                    error!("Failed to open microphone stream: {msg}");
-                    return Err(msg);
-                }
+            // Open it unless it is open, whatever the mode: an always-on stream may
+            // have failed to open (no microphone then), and this is the next chance.
+            // Cancel any pending lazy close first.
+            self.close_generation.fetch_add(1, Ordering::SeqCst);
+            if let Err(e) = self.start_microphone_stream() {
+                let msg = format!("{e}");
+                error!("Failed to open microphone stream: {msg}");
+                return Err(msg);
             }
 
             if let Some(rec) = self.recorder.lock().unwrap().as_ref() {

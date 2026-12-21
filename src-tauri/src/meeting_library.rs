@@ -38,6 +38,37 @@ fn count(bytes: &[u8]) -> Option<usize> {
     serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(bytes).ok().map(|v| v.len())
 }
 
+/// The meetings in the bytes. JavaScript can write half of an emoji (`\\ud83d` on its
+/// own), which `count` accepts and serde can't put in a string: such halves become U+FFFD,
+/// or one of them would stop every deletion and every audio sweep.
+fn meetings_in(bytes: &[u8]) -> Option<Vec<serde_json::Value>> {
+    if let Ok(v) = serde_json::from_slice(bytes) {
+        return Some(v);
+    }
+    let mut out = bytes.to_vec();
+    let unit = |b: &[u8], i: usize| -> Option<u16> {
+        let h = b.get(i..i + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()
+    };
+    let mut i = 0;
+    while i < out.len() {
+        if out[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        match unit(&out, i) {
+            Some(0xD800..=0xDBFF) if matches!(unit(&out, i + 6), Some(0xDC00..=0xDFFF)) => i += 12,
+            Some(0xD800..=0xDFFF) => {
+                out[i + 2..i + 6].copy_from_slice(b"fffd");
+                i += 6;
+            }
+            // Any other escape: step over both characters, so `\\\\u` is not read as one.
+            _ => i += 2,
+        }
+    }
+    serde_json::from_slice(&out).ok()
+}
+
 /// Read the library. No file is a new install (`""`). A file that is there but
 /// blank or not a list is an ERROR: it used to be read as "no meetings", and the
 /// next save then replaced it for good.
@@ -171,7 +202,7 @@ pub fn forget(dir: &Path, id: &str) -> Result<(), String> {
                 continue;
             }
         };
-        let Ok(mut list) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) else {
+        let Some(mut list) = meetings_in(&bytes) else {
             failed = Some(format!("{} can't be read", f.display()));
             continue;
         };
@@ -212,7 +243,7 @@ pub fn transcribed_recordings(dir: &Path) -> Option<HashSet<String>> {
     if text.is_empty() {
         return Some(HashSet::new());
     }
-    let list: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
+    let list = meetings_in(text.as_bytes())?;
     let said = |v: Option<&serde_json::Value>| {
         v.and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty())
     };
@@ -310,8 +341,12 @@ pub fn delete_waiting(dir: &Path, allowed: impl Fn(&Path) -> bool) -> u32 {
         .iter()
         .filter(|p| {
             let path = Path::new(p);
-            if !path.exists() || !allowed(path) {
-                return false;
+            if !path.exists() {
+                // Gone, unless its whole folder is away (a drive unplugged): then keep it.
+                return path.parent().is_some_and(|p| !p.exists());
+            }
+            if !allowed(path) {
+                return true; // the recording folder was changed; it may be changed back
             }
             let gone = std::fs::remove_file(path).is_ok();
             removed += u32::from(gone);
@@ -425,6 +460,19 @@ mod tests {
     }
 
     #[test]
+    fn half_an_emoji_does_not_stop_a_deletion_or_the_sweep() {
+        let d = tempfile::tempdir().unwrap();
+        let s = r#"[{"id":"a","title":"x"},{"id":"b","title":"cut \ud83d","note":"\\ud83d ok \ud83d\ude00","you":"kia ora","micPath":"meeting-1-you.wav"}]"#;
+        save(d.path(), s, "2026-12-22").unwrap();
+        assert!(transcribed_recordings(d.path()).unwrap().contains("meeting-1-you.wav"));
+        forget(d.path(), "a").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&read(d.path(), STORE)).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 1);
+        assert_eq!(v[0]["title"], "cut \u{fffd}");
+        assert_eq!(v[0]["note"], "\\ud83d ok 😀", "whole emoji and escaped slashes are left alone");
+    }
+
+    #[test]
     fn only_a_damaged_library_can_be_set_aside_and_it_is_kept() {
         let d = tempfile::tempdir().unwrap();
         save(d.path(), "[1]", "2026-12-20").unwrap();
@@ -503,7 +551,15 @@ mod tests {
         delete_later(d.path(), &one).unwrap();
         delete_later(d.path(), &two).unwrap();
         assert_eq!(waiting(d.path()).len(), 2);
+        let away = d.path().join("unplugged").join("meeting-3-you.wav");
+        delete_later(d.path(), &away).unwrap();
         assert_eq!(delete_waiting(d.path(), |p| p != two), 1);
-        assert_eq!(names(d.path()), ["meeting-2-you.wav"], "only what is allowed goes");
+        assert_eq!(names(d.path()), ["meeting-2-you.wav", TO_DELETE], "only what is allowed goes");
+        assert_eq!(delete_waiting(d.path(), |_| true), 1);
+        // The drive comes back.
+        fs::create_dir(d.path().join("unplugged")).unwrap();
+        fs::write(&away, "x").unwrap();
+        assert_eq!(delete_waiting(d.path(), |_| true), 1);
+        assert_eq!(names(d.path()), ["unplugged"], "and the list is finished with");
     }
 }

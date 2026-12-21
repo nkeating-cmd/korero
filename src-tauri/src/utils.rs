@@ -14,6 +14,14 @@ pub use crate::tray::*;
 
 /// Centralized cancellation function that can be called from anywhere in the app.
 /// Handles cancelling both recording and transcription operations and updates UI state.
+/// Kōrero 1.59: how often Cancel was used while a dictation was being written out.
+static CANCELS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Compare with an earlier value to know whether the person has cancelled since.
+pub fn cancel_count() -> u64 {
+    CANCELS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub fn cancel_current_operation(app: &AppHandle) {
     info!("Initiating operation cancellation...");
 
@@ -24,6 +32,11 @@ pub fn cancel_current_operation(app: &AppHandle) {
     let audio_manager = app.state::<Arc<AudioRecordingManager>>();
     let recording_was_active = audio_manager.is_recording();
     audio_manager.cancel_recording();
+    if !recording_was_active {
+        // Nothing is being recorded, so this is about words still on their way to the
+        // cursor. They stay in History; they are not pasted.
+        CANCELS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 
     // Update tray icon and hide overlay
     change_tray_icon(app, crate::tray::TrayIconState::Idle);

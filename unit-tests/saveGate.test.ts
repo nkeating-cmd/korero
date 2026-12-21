@@ -22,6 +22,16 @@ describe("saveGate", () => {
     expect(g.needsSave("[1]")).toBe(true);
   });
 
+  test("closing while a save is still in the queue saves again", () => {
+    const g = createSaveGate();
+    g.loaded("[1]");
+    expect(g.needsFinalSave("[1]")).toBe(false);
+    g.queued("[2]");
+    expect(g.needsFinalSave("[2]")).toBe(true);
+    g.landed("[2]");
+    expect(g.needsFinalSave("[2]")).toBe(false);
+  });
+
   test("a failed save is tried again, unless a newer one is queued", () => {
     const g = createSaveGate();
     g.queued("[1]");

@@ -6,17 +6,25 @@ export interface SaveGate {
   /** The library as read from disk. Never call it for a list that came from anywhere else. */
   loaded(json: string): void;
   needsSave(json: string): boolean;
+  /** For the last save before the view goes: true until that content is known to be on disk,
+   *  because nobody is left to try again if a save still in the queue fails. */
+  needsFinalSave(json: string): boolean;
   /** Handed to the save queue. */
   queued(json: string): void;
+  /** That save reached the disk. */
+  landed(json: string): void;
   /** That save did not reach the disk: the same content needs saving again. */
   failed(json: string): void;
 }
 
 export function createSaveGate(): SaveGate {
   let last: string | null = null;
+  let onDisk: string | null = null;
   return {
-    loaded: (json) => void (last = json),
+    loaded: (json) => void (last = onDisk = json),
     needsSave: (json) => json !== last,
+    needsFinalSave: (json) => json !== onDisk,
+    landed: (json) => void (onDisk = json),
     queued: (json) => void (last = json),
     failed: (json) => {
       if (last === json) last = null;

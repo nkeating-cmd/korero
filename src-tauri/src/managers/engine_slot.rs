@@ -7,6 +7,8 @@
 //! rebuilt was not pasted.
 //!
 //! Here a second job waits its turn. Rules:
+//! * First come, first served: two dictations are pasted in the order they were
+//!   made, and a job that works in many pieces can't jump back in ahead of them.
 //! * An engine that comes back from a job is kept only if nothing replaced or
 //!   unloaded it meanwhile (the `generation`), so a model switched mid-job is
 //!   not overwritten by the old one.
@@ -17,6 +19,7 @@
 //!
 //! Generic over the engine, so the rules are tested without a model.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -31,7 +34,9 @@ struct Inner<E> {
     state: State<E>,
     /// Goes up each time the engine is replaced or unloaded.
     generation: u64,
-    waiting: usize,
+    /// Who is waiting, in the order they asked.
+    queue: VecDeque<u64>,
+    next_ticket: u64,
 }
 
 pub(crate) struct EngineSlot<E> {
@@ -53,7 +58,8 @@ impl<E> EngineSlot<E> {
             inner: Mutex::new(Inner {
                 state: State::Empty,
                 generation: 0,
-                waiting: 0,
+                queue: VecDeque::new(),
+                next_ticket: 0,
             }),
             changed: Condvar::new(),
         }
@@ -99,7 +105,7 @@ impl<E> EngineSlot<E> {
     /// Take the engine out for good, only if no job has it or is waiting.
     pub(crate) fn take_if_idle(&self) -> Option<E> {
         let mut g = self.lock();
-        if g.waiting > 0 || !matches!(g.state, State::Ready(_)) {
+        if !g.queue.is_empty() || !matches!(g.state, State::Ready(_)) {
             return None;
         }
         g.generation += 1;
@@ -109,19 +115,21 @@ impl<E> EngineSlot<E> {
         }
     }
 
-    /// Borrow the engine for one job, waiting while another job has it.
+    /// Borrow the engine for one job, waiting its turn while others have it.
     pub(crate) fn checkout(&self, limit: Duration) -> Result<Lease<'_, E>, NoEngine> {
         let deadline = Instant::now() + limit;
         let mut g = self.lock();
-        g.waiting += 1;
+        let ticket = g.next_ticket;
+        g.next_ticket += 1;
+        g.queue.push_back(ticket);
         let got = loop {
-            match std::mem::replace(&mut g.state, State::Busy) {
-                State::Ready(e) => break Ok(e),
-                State::Empty => {
-                    g.state = State::Empty;
-                    break Err(NoEngine::Empty);
+            if matches!(g.state, State::Empty) {
+                break Err(NoEngine::Empty);
+            }
+            if g.queue.front() == Some(&ticket) && matches!(g.state, State::Ready(_)) {
+                if let State::Ready(e) = std::mem::replace(&mut g.state, State::Busy) {
+                    break Ok(e);
                 }
-                State::Busy => {}
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -133,9 +141,11 @@ impl<E> EngineSlot<E> {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         };
-        g.waiting -= 1;
+        g.queue.retain(|t| *t != ticket);
         let generation = g.generation;
         drop(g);
+        // The next in the queue may have been waiting for this one to leave it.
+        self.changed.notify_all();
         got.map(|engine| Lease {
             slot: self,
             engine: Some(engine),
@@ -234,7 +244,7 @@ mod tests {
 
     fn wait_for_a_waiter<E>(s: &EngineSlot<E>) {
         let t = Instant::now();
-        while s.lock().waiting == 0 {
+        while s.lock().queue.is_empty() {
             assert!(t.elapsed() < LONG, "nobody started waiting");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -259,6 +269,51 @@ mod tests {
         assert_eq!(rx.recv_timeout(LONG), Ok(7));
         h.join().unwrap();
         assert!(s.is_loaded() && !s.is_busy());
+    }
+
+    /// Dictations are pasted in the order they were made.
+    #[test]
+    fn jobs_are_served_in_the_order_they_asked() {
+        for _ in 0..20 {
+            let s = Arc::new(EngineSlot::new());
+            s.set(Vec::<usize>::new());
+            let first = s.checkout(LONG).ok().unwrap();
+            let mut jobs = vec![];
+            for n in 0..4 {
+                let s2 = s.clone();
+                jobs.push(std::thread::spawn(move || {
+                    let mut l = s2.checkout(LONG).ok().unwrap();
+                    l.engine().push(n);
+                    l.give_back();
+                }));
+                let t = Instant::now();
+                while s.lock().queue.len() <= n {
+                    assert!(t.elapsed() < LONG);
+                    std::thread::yield_now();
+                }
+            }
+            first.give_back();
+            // A job that comes straight back for its next piece goes to the end.
+            let mut l = s.checkout(LONG).ok().unwrap();
+            assert_eq!(*l.engine(), [0, 1, 2, 3]);
+            l.give_back();
+            jobs.into_iter().for_each(|j| j.join().unwrap());
+        }
+    }
+
+    #[test]
+    fn giving_up_a_place_in_the_queue_lets_the_next_one_through() {
+        let s = Arc::new(EngineSlot::new());
+        s.set(1);
+        let l = s.checkout(LONG).ok().unwrap();
+        let s2 = s.clone();
+        let quitter = std::thread::spawn(move || s2.checkout(Duration::from_millis(80)).err());
+        wait_for_a_waiter(&s);
+        let s2 = s.clone();
+        let next = std::thread::spawn(move || s2.checkout(LONG).ok().map(Lease::give_back));
+        assert_eq!(quitter.join().unwrap(), Some(NoEngine::TimedOut));
+        l.give_back();
+        assert_eq!(next.join().unwrap(), Some(()));
     }
 
     #[test]
@@ -318,9 +373,9 @@ mod tests {
         let l = s.checkout(LONG).ok().unwrap();
         assert!(s.take_if_idle().is_none(), "in use");
         l.give_back();
-        s.lock().waiting = 1;
+        s.lock().queue.push_back(99);
         assert!(s.take_if_idle().is_none(), "waited for");
-        s.lock().waiting = 0;
+        s.lock().queue.clear();
         assert_eq!(s.take_if_idle(), Some(1));
         assert!(!s.is_loaded());
     }
