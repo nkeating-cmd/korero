@@ -420,6 +420,15 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** Automatic notes were planned, but the notes service chosen now may not be used unasked. */
+export const notesNoLongerAllowed = (meetingId: string): void =>
+  logActivity({
+    status: "attention",
+    title: "Notes were not written automatically",
+    detail: "The notes service chosen now is not set to write notes by itself. Open the meeting and choose Write notes.",
+    target: { section: "meetings", meetingId },
+  });
+
 /** Say where a result went when it did NOT land on screen. */
 function reportLanding(
   outcome: DeliveryOutcome,
@@ -937,7 +946,11 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
           reportLanding(outcome, ROOM_MSGS, meetingId, "transcript");
           return "landed";
         }
-        if (thenNotes.allowed && !(await thenNotes.allowed())) return "landed";
+        if (thenNotes.allowed && !(await thenNotes.allowed())) {
+          reportLanding(outcome, ROOM_MSGS, meetingId, "transcript");
+          notesNoLongerAllowed(meetingId);
+          return "landed";
+        }
         const text = thenNotes.buildText(patch as TranscriptPatch);
         if (!text.trim()) {
           toast.message("No speech found to post-process.");
@@ -1030,7 +1043,11 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
           if (failed > 0 || notes.length > 0) toast.warning(detail);
           reportLanding(outcome, CALL_MSGS, meetingId, "transcript");
         }
-        if (!thenNotes || (thenNotes.allowed && !(await thenNotes.allowed()))) return "landed";
+        if (!thenNotes) return "landed";
+        if (thenNotes.allowed && !(await thenNotes.allowed())) {
+          notesNoLongerAllowed(meetingId);
+          return "landed";
+        }
         const text = thenNotes.buildText(patch);
         if (!text.trim()) return "landed";
         releaseTask(claim);

@@ -23,7 +23,8 @@ export function createSaveGate(): SaveGate {
   return {
     loaded: (json) => void (last = onDisk = json),
     needsSave: (json) => json !== last,
-    needsFinalSave: (json) => json !== onDisk,
+    // Not what is on disk, or something else is still on its way there.
+    needsFinalSave: (json) => json !== onDisk || json !== last,
     landed: (json) => void (onDisk = json),
     queued: (json) => void (last = json),
     failed: (json) => {

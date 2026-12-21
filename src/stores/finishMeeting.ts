@@ -10,8 +10,9 @@ import type { CallRebuildOutcome } from "./meetingJobsStore";
 export interface FinishSteps {
   /** Rebuild the transcript (and, inside, write the notes from it). Null: nothing to rebuild from. */
   rebuild: (() => Promise<CallRebuildOutcome>) | null;
-  /** Write the notes from the live transcript. Null: notes are off, or there is no live text. */
-  notesFromLive: (() => Promise<unknown>) | null;
+  /** Write the notes from the live transcript ("busy": another job got in first, nothing was
+   *  tried). Null: notes are off, or there is no live text. */
+  notesFromLive: (() => Promise<"busy" | "done">) | null;
   /** Resolves true once nothing else is running, false if that took too long. */
   whenIdle: () => Promise<boolean>;
   /** The meeting was left as it is; say why. */
@@ -33,9 +34,9 @@ export async function finishMeeting(a: FinishSteps): Promise<void> {
   }
   // "landed": the rebuild wrote the notes. "missing": the meeting was deleted meanwhile.
   if (outcome === "landed" || outcome === "missing" || !a.notesFromLive) return;
-  if (!(await a.whenIdle())) {
-    a.skipped("The notes were not written: Kōrero was busy with other work for too long.");
-    return;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!(await a.whenIdle())) break;
+    if ((await a.notesFromLive()) !== "busy") return;
   }
-  await a.notesFromLive();
+  a.skipped("The notes were not written: Kōrero was busy with other work for too long.");
 }

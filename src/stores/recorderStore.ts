@@ -18,7 +18,7 @@ import { toast } from "sonner";
 import i18n from "i18next";
 import { commands, type DeviceChange } from "@/bindings";
 import { deviceNote } from "../components/meetings/deviceChoices";
-import { useMeetingJobs } from "./meetingJobsStore";
+import { notesNoLongerAllowed, useMeetingJobs } from "./meetingJobsStore";
 import { logActivity } from "./activityStore";
 import { finishMeeting } from "./finishMeeting";
 import { useNav } from "./navStore";
@@ -185,11 +185,18 @@ const finishCall = async (s: RoomSaved): Promise<void> => {
 };
 
 /** The notes, written from the transcript Stop saved, when there was no rebuild to use. */
-const notesFromLive = async (s: RoomSaved): Promise<void> => {
+const notesFromLive = async (s: RoomSaved): Promise<"busy" | "done"> => {
   const text = notesInput(s.meeting, visibleSegs(s.meeting));
   // Asked again: a rebuild and a wait of hours can lie between the plan and this.
-  if (!text.trim() || !(await notesAllowedNow())) return;
-  await useMeetingJobs.getState().start({
+  if (!text.trim()) return "done";
+  if (!(await notesAllowedNow())) {
+    notesNoLongerAllowed(s.id);
+    return "done";
+  }
+  // Something may have started during the question above.
+  const jobs = useMeetingJobs.getState();
+  if (jobs.task || jobs.job) return "busy";
+  await jobs.start({
     meetingId: s.id,
     title: s.title,
     kind: "post",
@@ -197,6 +204,7 @@ const notesFromLive = async (s: RoomSaved): Promise<void> => {
     prompt: DEFAULT_PROMPT,
     trimKey: trimKeyOf(s.meeting),
   });
+  return "done";
 };
 
 /**
