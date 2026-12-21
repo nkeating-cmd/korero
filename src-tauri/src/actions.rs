@@ -39,6 +39,24 @@ fn failed_notice(in_history: bool) -> &'static str {
     }
 }
 
+/// Kōrero 1.59: a dictation can now wait for other work, so by the time its words are
+/// ready the person may be somewhere else. After this long, words are pasted only into
+/// the window they were dictated in; otherwise they are copied and the pill says so.
+const LATE: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn moved_on(took: std::time::Duration, then: Option<isize>, now: Option<isize>) -> bool {
+    took >= LATE && then.is_some() && then != now
+}
+
+/// What the pill says when a dictation gave no words (kind, ms).
+fn no_words_notice(mic_lost: bool) -> (&'static str, u64) {
+    if mic_lost {
+        ("notice-mic-lost", 7000)
+    } else {
+        ("notice-no-speech", 2000)
+    }
+}
+
 /// What the pill says once the words are in, if anything (kind, ms).
 fn after_paste_notice(mic_lost: bool, cleanup_late: bool) -> Option<(&'static str, u64)> {
     if mic_lost {
@@ -840,6 +858,9 @@ impl ShortcutAction for TranscribeAction {
         // Kōrero 1.59 (N1): from here until the words are out, a background
         // rebuild leaves the speech engine to this dictation.
         let waiting = crate::managers::engine_slot::PersonWaiting::new();
+        let window = crate::window_info::foreground_window();
+        let cancels = utils::cancel_count();
+        let cancelled = move || utils::cancel_count() != cancels;
 
         tauri::async_runtime::spawn(async move {
             let _guard = FinishGuard(ah.clone());
@@ -859,11 +880,8 @@ impl ShortcutAction for TranscribeAction {
 
                 if samples.is_empty() {
                     info!("Recording produced no speech (microphone lost: {mic_lost})");
-                    if mic_lost {
-                        utils::show_overlay_notice(&ah, "notice-mic-lost", 7000);
-                    } else {
-                        utils::show_overlay_notice(&ah, "notice-no-speech", 2000);
-                    }
+                    let (kind, ms) = no_words_notice(mic_lost);
+                    utils::show_overlay_notice(&ah, kind, ms);
                     change_tray_icon(&ah, TrayIconState::Idle);
                 } else {
                     // Save WAV concurrently with transcription
@@ -878,8 +896,13 @@ impl ShortcutAction for TranscribeAction {
 
                     // Transcribe concurrently with WAV save
                     let transcription_time = Instant::now();
-                    let transcription_result = tm.transcribe(samples);
+                    // Off the async threads: it can wait for other work to finish.
+                    let transcription_result =
+                        tauri::async_runtime::spawn_blocking(move || tm.transcribe(samples))
+                            .await
+                            .unwrap_or_else(|e| Err(anyhow::anyhow!("transcription stopped: {e}")));
                     drop(waiting);
+                    let post_process = post_process && !cancelled();
 
                     // Await WAV save and verify
                     let wav_saved = match wav_handle.await {
@@ -964,8 +987,22 @@ impl ShortcutAction for TranscribeAction {
                                 finish_late_cleanup(&ah, late, entry_id, spoken);
                             }
 
-                            if processed.final_text.is_empty() {
+                            if cancelled() {
+                                info!("Dictation cancelled before it was pasted; kept in History");
                                 utils::hide_recording_overlay(&ah);
+                                change_tray_icon(&ah, TrayIconState::Idle);
+                            } else if processed.final_text.is_empty() {
+                                let (kind, ms) = no_words_notice(mic_lost);
+                                utils::show_overlay_notice(&ah, kind, ms);
+                                change_tray_icon(&ah, TrayIconState::Idle);
+                            } else if moved_on(
+                                stop_time.elapsed(),
+                                window,
+                                crate::window_info::foreground_window(),
+                            ) && ah.clipboard().write_text(processed.final_text.clone()).is_ok()
+                            {
+                                info!("Dictation was ready late and the window had changed: copied");
+                                utils::show_overlay_notice(&ah, "notice-late-copied", 8000);
                                 change_tray_icon(&ah, TrayIconState::Idle);
                             } else {
                                 let ah_clone = ah.clone();
@@ -1035,7 +1072,11 @@ impl ShortcutAction for TranscribeAction {
                                         false
                                     }
                                 };
-                            utils::show_overlay_notice(&ah, failed_notice(in_history), 6000);
+                            if cancelled() {
+                                utils::hide_recording_overlay(&ah);
+                            } else {
+                                utils::show_overlay_notice(&ah, failed_notice(in_history), 6000);
+                            }
                             change_tray_icon(&ah, TrayIconState::Idle);
                         }
                     }
@@ -1130,6 +1171,16 @@ mod notice_tests {
     fn a_failed_dictation_points_to_history_only_when_it_is_there() {
         assert_eq!(failed_notice(true), "notice-failed-saved");
         assert_eq!(failed_notice(false), "notice-failed");
+    }
+
+    #[test]
+    fn late_words_are_copied_when_the_person_has_moved_on() {
+        let s = std::time::Duration::from_secs;
+        assert!(super::moved_on(s(60), Some(1), Some(2)));
+        assert!(super::moved_on(s(60), Some(1), None));
+        assert!(!super::moved_on(s(60), Some(1), Some(1)), "still there");
+        assert!(!super::moved_on(s(3), Some(1), Some(2)), "as quick as ever: pasted as before");
+        assert!(!super::moved_on(s(60), None, Some(2)), "unknown: pasted as before");
     }
 
     #[test]

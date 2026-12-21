@@ -65,3 +65,17 @@ pub fn active_window_title() -> Option<String> {
         }
     }
 }
+
+/// Kōrero 1.59: which window has the keyboard, to tell whether the person has moved on
+/// since they dictated. An opaque number; `None` when unknown.
+pub fn foreground_window() -> Option<isize> {
+    #[cfg(windows)]
+    {
+        let hwnd = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        (!hwnd.is_null()).then_some(hwnd as isize)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}

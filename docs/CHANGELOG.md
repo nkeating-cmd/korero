@@ -10,6 +10,7 @@ Nothing you say is lost.
 
 - You can dictate while Kōrero is transcribing something else, such as the rebuild after a call or an imported file. The dictation waits its turn; it used to fail with nothing pasted.
 - If the microphone disconnects while you are dictating, Kōrero finishes with what you had already said. It used to throw it away.
+- If a dictation had to wait and you have moved to another window, its words are copied, not pasted into the wrong place. Cancel in the tray menu also stops the paste.
 - When a dictation gives no text, the pill says why: it failed (and the audio is in History), no speech was heard, the microphone disconnected, or a meeting is being recorded.
 
 **Meetings**

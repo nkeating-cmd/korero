@@ -540,8 +540,12 @@ impl TranscriptionManager {
     fn borrow_engine(&self) -> Result<Lease<'_, LoadedEngine>> {
         self.wait_for_load();
         let mut got = self.engine.checkout(ENGINE_WAIT);
-        if matches!(got, Err(NoEngine::Empty)) {
-            // Never loaded, unloaded, or lost to another job's panic.
+        // Never loaded, unloaded, or lost to another job's panic. Twice, because
+        // "unload immediately" after another job can take it between the two steps.
+        for _ in 0..2 {
+            if !matches!(got, Err(NoEngine::Empty)) {
+                break;
+            }
             self.initiate_model_load();
             self.wait_for_load();
             got = self.engine.checkout(ENGINE_WAIT);

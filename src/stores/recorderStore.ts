@@ -103,6 +103,27 @@ const queueFinish = (s: RoomSaved, finish: (s: RoomSaved) => Promise<void> = fin
     });
 };
 
+/** May notes be written without being asked, with the service chosen right now? */
+const notesAllowed = async (): Promise<{ auto: boolean; modelReady: boolean }> => {
+  let providerLocal = false;
+  try {
+    const r = await commands.meetingProviderIsLocal();
+    providerLocal = r.status === "ok" && r.data;
+  } catch {
+    /* unknown counts as not local: nothing is sent by default */
+  }
+  // Read after the answer above, so both are about the same moment.
+  const settings = useSettingsStore.getState().settings;
+  return {
+    auto: autoNotesOn(autoNotesChoice(settings?.post_process_provider_id ?? ""), providerLocal),
+    modelReady: notesModelReady(settings),
+  };
+};
+const notesAllowedNow = async (): Promise<boolean> => {
+  const may = await notesAllowed();
+  return may.auto && may.modelReady;
+};
+
 /**
  * Kōrero 1.46: what happens to a call after Stop has saved it: the transcript is
  * rebuilt from the recordings, then the notes are written. The rules are in
@@ -124,20 +145,13 @@ const finishCall = async (s: RoomSaved): Promise<void> => {
     return;
   }
   // Decided now, not at Stop: the notes provider may have changed while waiting.
-  const settings = useSettingsStore.getState().settings;
-  let providerLocal = false;
-  try {
-    const r = await commands.meetingProviderIsLocal();
-    providerLocal = r.status === "ok" && r.data;
-  } catch {
-    /* unknown counts as not local: nothing is sent by default */
-  }
+  const may = await notesAllowed();
   const plan = afterStopPlan({
     micWav: isWav(s.micPath),
     systemWav: isWav(s.systemPath),
     hasLiveText: !!(s.meeting.you.trim() || s.meeting.others.trim()),
-    autoNotes: autoNotesOn(autoNotesChoice(settings?.post_process_provider_id ?? ""), providerLocal),
-    modelReady: notesModelReady(settings),
+    autoNotes: may.auto,
+    modelReady: may.modelReady,
   });
   if (!plan.rebuild && !plan.notes) return;
   const jobs = useMeetingJobs.getState();
@@ -159,6 +173,7 @@ const finishCall = async (s: RoomSaved): Promise<void> => {
                     notesFrom({ ...s.meeting, you: t.you, others: t.others, transcript: t.transcript as Meeting["transcript"], callerNames: undefined }).text,
                   prompt: DEFAULT_PROMPT,
                   trimKey: trimKeyOf(s.meeting),
+                  allowed: notesAllowedNow,
                 }
               : undefined,
           })
@@ -172,7 +187,8 @@ const finishCall = async (s: RoomSaved): Promise<void> => {
 /** The notes, written from the transcript Stop saved, when there was no rebuild to use. */
 const notesFromLive = async (s: RoomSaved): Promise<void> => {
   const text = notesInput(s.meeting, visibleSegs(s.meeting));
-  if (!text.trim()) return;
+  // Asked again: a rebuild and a wait of hours can lie between the plan and this.
+  if (!text.trim() || !(await notesAllowedNow())) return;
   await useMeetingJobs.getState().start({
     meetingId: s.id,
     title: s.title,
@@ -205,17 +221,7 @@ const finishRoom = async (s: RoomSaved): Promise<void> => {
     skipped("Kōrero was busy with other work for too long.");
     return;
   }
-  const settings = useSettingsStore.getState().settings;
-  let providerLocal = false;
-  try {
-    const r = await commands.meetingProviderIsLocal();
-    providerLocal = r.status === "ok" && r.data;
-  } catch {
-    /* unknown counts as not local: nothing is sent by default */
-  }
-  const notes =
-    autoNotesOn(autoNotesChoice(settings?.post_process_provider_id ?? ""), providerLocal) &&
-    notesModelReady(settings);
+  const notes = await notesAllowedNow();
   await finishMeeting({
     rebuild: () =>
       useMeetingJobs.getState().roomTranscript({
@@ -232,6 +238,7 @@ const finishRoom = async (s: RoomSaved): Promise<void> => {
               },
               prompt: DEFAULT_PROMPT,
               trimKey: trimKeyOf(s.meeting),
+              allowed: notesAllowedNow,
             }
           : undefined,
       }),

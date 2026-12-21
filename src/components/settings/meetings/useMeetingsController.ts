@@ -351,7 +351,7 @@ export const useMeetingsController = () => {
       let finalSave: string | undefined;
       if (storeReadyRef.current) {
         const payload = JSON.stringify(meetingsRef.current);
-        if (saveGate.needsSave(payload)) finalSave = payload;
+        if (saveGate.needsFinalSave(payload)) finalSave = payload;
       }
       storeReadyRef.current = false;
       meetingsBridge.detach(token, finalSave);
@@ -387,7 +387,7 @@ export const useMeetingsController = () => {
       if (!saveGate.needsSave(payload)) return;
       saveGate.queued(payload);
       void meetingsBridge.save(payload).then((r) => {
-        if (r.ok) return;
+        if (r.ok) return saveGate.landed(payload);
         saveGate.failed(payload);
         toast.error(`Couldn't save meetings: ${r.error}`);
       });

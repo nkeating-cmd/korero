@@ -25,6 +25,17 @@ const DEBOUNCE: Duration = Duration::from_millis(30);
 /// instead of stopping. 300 ms matches standard double-click timing.
 const LATCH_WINDOW: Duration = Duration::from_millis(300);
 
+/// Kōrero 1.59: when the microphone goes, the dictation finishes by itself. Someone who
+/// has not noticed presses the shortcut to stop it; within this time that press means
+/// "stop", so it must not start a new recording.
+const STOP_AFTER_LOSS: Duration = Duration::from_secs(3);
+
+/// Is this press the "stop" of a dictation that has already finished by itself?
+/// Asked once per loss: `finished_at` is used up.
+fn is_late_stop(finished_at: &mut Option<Instant>, now: Instant) -> bool {
+    finished_at.take().is_some_and(|t| now.duration_since(t) < STOP_AFTER_LOSS)
+}
+
 /// Commands processed sequentially by the coordinator thread.
 enum Command {
     Input {
@@ -39,6 +50,8 @@ enum Command {
     /// v1.19.3: finish (stop + transcribe) the active recording or latch from
     /// the overlay's stop button. Distinct from Cancel, which DISCARDS.
     FinishActive,
+    /// Kōrero 1.59: the microphone went away; finish with what there is.
+    MicrophoneLost,
     ProcessingFinished,
 }
 
@@ -83,6 +96,9 @@ impl TranscriptionCoordinator {
                 // Set on PTT key-release while Recording; cleared on timeout
                 // (execute stop), second press (enter latch), or Cancel.
                 let mut pending_stop: Option<PendingStop> = None;
+                // A hands-free dictation finished because the microphone went (1.59).
+                let mut lost_at: Option<Instant> = None;
+                let mut last_was_ptt = false;
 
                 loop {
                     // When a pending stop is set, compute remaining time in
@@ -131,6 +147,11 @@ impl TranscriptionCoordinator {
                                     continue;
                                 }
                                 last_press = Some(now);
+                                if is_late_stop(&mut lost_at, now) {
+                                    debug!("Press for '{binding_id}' was the stop of a dictation that had finished");
+                                    continue;
+                                }
+                                last_was_ptt = push_to_talk;
                             }
 
                             if push_to_talk {
@@ -181,7 +202,7 @@ impl TranscriptionCoordinator {
                             }
                         }
 
-                        Some(Command::FinishActive) => {
+                        Some(cmd @ (Command::FinishActive | Command::MicrophoneLost)) => {
                             // v1.19.3: overlay "stop" button — finish the active
                             // recording or latch (stop + transcribe), exactly as a
                             // single key press would. Cancels any pending latch
@@ -194,6 +215,12 @@ impl TranscriptionCoordinator {
                                 _ => None,
                             };
                             if let Some(id) = active {
+                                // Held down, the next event is a release, which is ignored anyway.
+                                let hands_free =
+                                    !last_was_ptt || matches!(stage, Stage::RecordingLatched(_));
+                                if matches!(cmd, Command::MicrophoneLost) && hands_free {
+                                    lost_at = Some(Instant::now());
+                                }
                                 stop(&app, &mut stage, &id, "");
                             }
                         }
@@ -258,6 +285,13 @@ impl TranscriptionCoordinator {
 
     pub fn notify_processing_finished(&self) {
         if self.tx.send(Command::ProcessingFinished).is_err() {
+            warn!("Transcription coordinator channel closed");
+        }
+    }
+
+    /// Kōrero 1.59: the microphone went away mid-dictation.
+    pub fn notify_microphone_lost(&self) {
+        if self.tx.send(Command::MicrophoneLost).is_err() {
             warn!("Transcription coordinator channel closed");
         }
     }
@@ -390,4 +424,20 @@ fn enter_latch(app: &AppHandle, stage: &mut Stage, binding_id: &str) {
         warn!("Failed to emit show-overlay(recording-latched): {e}");
     }
     debug!("Latch mode activated for '{binding_id}'");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_press_that_would_have_stopped_a_lost_dictation_starts_nothing() {
+        let now = Instant::now();
+        let mut lost = Some(now);
+        assert!(is_late_stop(&mut lost, now + Duration::from_secs(1)));
+        assert!(!is_late_stop(&mut lost, now + Duration::from_secs(1)), "only once");
+        let mut long_ago = Some(now);
+        assert!(!is_late_stop(&mut long_ago, now + STOP_AFTER_LOSS));
+        assert!(!is_late_stop(&mut None, now));
+    }
 }

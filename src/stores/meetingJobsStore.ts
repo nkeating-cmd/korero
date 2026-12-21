@@ -242,6 +242,9 @@ interface MeetingJobsState {
       buildText: (t: TranscriptPatch) => string;
       prompt: string;
       trimKey: string;
+      /** 1.59: asked just before the text goes to the notes model. A run nobody asked
+       *  for by hand must check again: the service may have changed during the rebuild. */
+      allowed?: () => Promise<boolean>;
     };
   }) => Promise<CallRebuildOutcome>;
 
@@ -262,6 +265,9 @@ interface MeetingJobsState {
       buildText: (t: TranscriptPatch) => string;
       prompt: string;
       trimKey: string;
+      /** 1.59: asked just before the text goes to the notes model. A run nobody asked
+       *  for by hand must check again: the service may have changed during the rebuild. */
+      allowed?: () => Promise<boolean>;
     };
   }) => Promise<CallRebuildOutcome>;
 
@@ -931,6 +937,7 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
           reportLanding(outcome, ROOM_MSGS, meetingId, "transcript");
           return "landed";
         }
+        if (thenNotes.allowed && !(await thenNotes.allowed())) return "landed";
         const text = thenNotes.buildText(patch as TranscriptPatch);
         if (!text.trim()) {
           toast.message("No speech found to post-process.");
@@ -1023,7 +1030,7 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
           if (failed > 0 || notes.length > 0) toast.warning(detail);
           reportLanding(outcome, CALL_MSGS, meetingId, "transcript");
         }
-        if (!thenNotes) return "landed";
+        if (!thenNotes || (thenNotes.allowed && !(await thenNotes.allowed()))) return "landed";
         const text = thenNotes.buildText(patch);
         if (!text.trim()) return "landed";
         releaseTask(claim);

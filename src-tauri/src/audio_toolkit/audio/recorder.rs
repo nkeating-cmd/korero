@@ -30,6 +30,8 @@ enum AudioChunk {
     EndOfStream,
 }
 
+const CLOSED: &str = "The microphone is not open";
+
 pub struct AudioRecorder {
     device: Option<Device>,
     cmd_tx: Option<mpsc::Sender<Cmd>>,
@@ -232,17 +234,15 @@ impl AudioRecorder {
     }
 
     pub fn start(&self) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(tx) = &self.cmd_tx {
-            tx.send(Cmd::Start)?;
-        }
+        // Kōrero 1.59: closed is an error. It used to be "started", and `stop`
+        // then waited for ever for samples nobody was recording.
+        self.cmd_tx.as_ref().ok_or(CLOSED)?.send(Cmd::Start)?;
         Ok(())
     }
 
     pub fn stop(&self) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
         let (resp_tx, resp_rx) = mpsc::channel();
-        if let Some(tx) = &self.cmd_tx {
-            tx.send(Cmd::Stop(resp_tx))?;
-        }
+        self.cmd_tx.as_ref().ok_or(CLOSED)?.send(Cmd::Stop(resp_tx))?;
         Ok(resp_rx.recv()?) // wait for the samples
     }
 
@@ -691,6 +691,20 @@ mod lost_microphone_tests {
         assert_eq!(r.told.load(Ordering::SeqCst), 1);
         r.cmd.send(Cmd::Shutdown).unwrap();
         r.worker.join().unwrap();
+    }
+
+    /// A lost stream that can't be opened again leaves the recorder closed. The next
+    /// dictation looked as if it had started, and stopping it hung Kōrero.
+    #[test]
+    fn a_closed_recorder_refuses_to_start_and_never_hangs_on_stop() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut r = AudioRecorder::new().unwrap();
+            let fresh = (r.start().is_err(), r.stop().is_err());
+            r.close().unwrap();
+            tx.send((fresh, r.start().is_err(), r.stop().is_err())).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(((true, true), true, true)));
     }
 
     #[test]
