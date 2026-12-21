@@ -197,7 +197,11 @@ export async function installTauriMock(
               ? '"Budget forecast and hiring."'
               : "**Actions**\n- Mere: send the revised figures";
           }
-          return cmd in answers ? answers[cmd] : null;
+          const answer = cmd in answers ? answers[cmd] : null;
+          // Kōrero 1.59: `{ __reject: "why" }` answers with an error.
+          const why = (answer as { __reject?: string } | null)?.__reject;
+          if (why) throw why;
+          return answer;
         },
       };
     },

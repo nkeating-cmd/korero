@@ -1,7 +1,7 @@
 // Kōrero 1.58: the Install button and the update toasts share these rules.
 
 /** The exact error `install_update` returns while a meeting or other work is running. */
-export const INSTALL_BUSY = "Finish your meeting first";
+export const INSTALL_BUSY = "Kōrero is still working";
 
 /** True when the install was refused because Kōrero is busy, not because it failed. */
 export function isInstallBusy(error: unknown): boolean {

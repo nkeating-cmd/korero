@@ -20,6 +20,7 @@ import { commands, type DeviceChange } from "@/bindings";
 import { deviceNote } from "../components/meetings/deviceChoices";
 import { useMeetingJobs } from "./meetingJobsStore";
 import { logActivity } from "./activityStore";
+import { finishMeeting } from "./finishMeeting";
 import { useNav } from "./navStore";
 import type { MeetingDoc } from "./meetingsBridge";
 import {
@@ -141,45 +142,45 @@ const finishCall = async (s: RoomSaved): Promise<void> => {
   if (!plan.rebuild && !plan.notes) return;
   const jobs = useMeetingJobs.getState();
   const notesFrom = (m: Meeting) => ({ text: notesInput(m, visibleSegs(m)), trimKey: trimKeyOf(m) });
-  let outcome: "landed" | "busy" | "missing" | "failed" | "none" = "none";
-  if (plan.rebuild) {
-    // Someone may start a job in the moment between "idle" and the claim: wait again.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      outcome = await jobs.callTranscript({
-        meetingId: s.id,
-        title: s.title,
-        micPath: s.micPath,
-        systemPath: s.systemPath,
-        existing: s.segments,
-        quiet: true,
-        keepLive: true,
-        thenNotes: plan.notes
-          ? {
-              buildText: (t) =>
-                notesFrom({ ...s.meeting, you: t.you, others: t.others, transcript: t.transcript as Meeting["transcript"], callerNames: undefined }).text,
-              prompt: DEFAULT_PROMPT,
-              trimKey: trimKeyOf(s.meeting),
-            }
-          : undefined,
-      });
-      if (outcome !== "busy" || !(await whenIdle(FINISH_WAIT_MS))) break;
-    }
-  }
-  if (outcome === "busy") {
-    skipped("Other work kept starting first.");
-    return;
-  }
-  // The rebuild could not run or failed: the notes are still written, from the live
-  // transcript. Not when the meeting was deleted meanwhile.
-  if ((outcome === "failed" || outcome === "none") && plan.notes && plan.notesFromLive) {
-    const n = notesFrom(s.meeting);
-    if (!n.text.trim()) return;
-    if (!(await whenIdle(FINISH_WAIT_MS))) {
-      skipped("The notes were not written: Kōrero was busy with other work for too long.");
-      return;
-    }
-    await jobs.start({ meetingId: s.id, title: s.title, kind: "post", text: n.text, prompt: DEFAULT_PROMPT, trimKey: n.trimKey });
-  }
+  await finishMeeting({
+    rebuild: plan.rebuild
+      ? () =>
+          jobs.callTranscript({
+            meetingId: s.id,
+            title: s.title,
+            micPath: s.micPath,
+            systemPath: s.systemPath,
+            existing: s.segments,
+            quiet: true,
+            keepLive: true,
+            thenNotes: plan.notes
+              ? {
+                  buildText: (t) =>
+                    notesFrom({ ...s.meeting, you: t.you, others: t.others, transcript: t.transcript as Meeting["transcript"], callerNames: undefined }).text,
+                  prompt: DEFAULT_PROMPT,
+                  trimKey: trimKeyOf(s.meeting),
+                }
+              : undefined,
+          })
+      : null,
+    notesFromLive: plan.notes && plan.notesFromLive ? () => notesFromLive(s) : null,
+    whenIdle: () => whenIdle(FINISH_WAIT_MS),
+    skipped,
+  });
+};
+
+/** The notes, written from the transcript Stop saved, when there was no rebuild to use. */
+const notesFromLive = async (s: RoomSaved): Promise<void> => {
+  const text = notesInput(s.meeting, visibleSegs(s.meeting));
+  if (!text.trim()) return;
+  await useMeetingJobs.getState().start({
+    meetingId: s.id,
+    title: s.title,
+    kind: "post",
+    text,
+    prompt: DEFAULT_PROMPT,
+    trimKey: trimKeyOf(s.meeting),
+  });
 };
 
 /**
@@ -193,13 +194,15 @@ const finishRoom = async (s: RoomSaved): Promise<void> => {
   if (!micPath) return;
   // Takes its turn like a call (1.47 review): started while other work held the
   // engine, the rebuild used to be refused with a toast and never tried again.
-  if (!(await whenIdle(FINISH_WAIT_MS))) {
+  const skipped = (why: string) =>
     logActivity({
       status: "attention",
       title: "A room meeting was not finished automatically",
-      detail: "Kōrero was busy with other work for too long. Open the meeting's Audio tab and choose Re-transcribe.",
+      detail: `${why} Open the meeting's Audio tab and choose Re-transcribe.`,
       target: { section: "meetings", meetingId: s.id, tab: "audio" },
     });
+  if (!(await whenIdle(FINISH_WAIT_MS))) {
+    skipped("Kōrero was busy with other work for too long.");
     return;
   }
   const settings = useSettingsStore.getState().settings;
@@ -213,21 +216,29 @@ const finishRoom = async (s: RoomSaved): Promise<void> => {
   const notes =
     autoNotesOn(autoNotesChoice(settings?.post_process_provider_id ?? ""), providerLocal) &&
     notesModelReady(settings);
-  await useMeetingJobs.getState().roomTranscript({
-    meetingId: s.id,
-    title: s.title,
-    micPath,
-    existing: s.segments,
-    thenNotes: notes
-      ? {
-          buildText: (t) => {
-            const next = { ...s.meeting, you: t.you, others: t.others, transcript: t.transcript as Meeting["transcript"] };
-            return notesInput(next, visibleSegs(next));
-          },
-          prompt: DEFAULT_PROMPT,
-          trimKey: trimKeyOf(s.meeting),
-        }
-      : undefined,
+  await finishMeeting({
+    rebuild: () =>
+      useMeetingJobs.getState().roomTranscript({
+        meetingId: s.id,
+        title: s.title,
+        micPath,
+        existing: s.segments,
+        quiet: true,
+        thenNotes: notes
+          ? {
+              buildText: (t) => {
+                const next = { ...s.meeting, you: t.you, others: t.others, transcript: t.transcript as Meeting["transcript"] };
+                return notesInput(next, visibleSegs(next));
+              },
+              prompt: DEFAULT_PROMPT,
+              trimKey: trimKeyOf(s.meeting),
+            }
+          : undefined,
+      }),
+    // 1.59: a rebuild that fails falls back to the live transcript, as a call does.
+    notesFromLive: notes ? () => notesFromLive(s) : null,
+    whenIdle: () => whenIdle(FINISH_WAIT_MS),
+    skipped,
   });
 };
 

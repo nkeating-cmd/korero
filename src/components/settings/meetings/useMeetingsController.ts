@@ -16,6 +16,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { confirmDestructive } from "../../ui/confirmToast";
+import { createSaveGate } from "../../../stores/saveGate";
 import type { DropdownOption } from "../../ui/Dropdown";
 import { commands, type ModelInfo } from "../../../bindings";
 import { useSettings } from "../../../hooks/useSettings";
@@ -266,7 +267,9 @@ export const useMeetingsController = () => {
     meetingsRef.current = meetings;
   }, [meetings]);
   const storeReadyRef = useRef(false);
-  const lastSavedRef = useRef<string>("");
+  const saveGate = useRef(createSaveGate()).current;
+  // 1.59: bumped to read the library again after a failed read.
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     // Attach BEFORE loading, so work finishing mid-load waits for this view.
@@ -301,7 +304,10 @@ export const useMeetingsController = () => {
       try {
         const res = await meetingsBridge.load();
         if (!res.ok) loadFailure = res.error || "could not read the meetings store";
-        else if (res.data.trim()) list = normaliseMeetings(JSON.parse(res.data));
+        else if (res.data.trim()) {
+          list = normaliseMeetings(JSON.parse(res.data));
+          saveGate.loaded(JSON.stringify(list));
+        } else saveGate.loaded("[]");
       } catch (e) {
         loadFailure = e instanceof Error ? e.message : String(e);
       }
@@ -320,6 +326,7 @@ export const useMeetingsController = () => {
           try {
             const saved = await meetingsBridge.save(JSON.stringify(legacy));
             if (saved.ok) {
+              saveGate.loaded(JSON.stringify(legacy));
               const check = await meetingsBridge.load();
               if (check.ok && check.data.trim()) localStorage.removeItem(LEGACY_MEETINGS_STORAGE);
             }
@@ -344,12 +351,29 @@ export const useMeetingsController = () => {
       let finalSave: string | undefined;
       if (storeReadyRef.current) {
         const payload = JSON.stringify(meetingsRef.current);
-        if (payload !== lastSavedRef.current) finalSave = payload;
+        if (saveGate.needsSave(payload)) finalSave = payload;
       }
       storeReadyRef.current = false;
       meetingsBridge.detach(token, finalSave);
     };
-  }, []);
+  }, [loadAttempt]);
+
+  /** 1.59: the library could not be read. Try again, or carry on without it. */
+  const retryLoad = () => {
+    setStoreLoadError(null);
+    setLoadAttempt((n) => n + 1);
+  };
+  const startWithEmptyLibrary = () =>
+    confirmDestructive(
+      "Start with an empty library?",
+      "The damaged file is renamed and kept, along with Kōrero's dated copies of your library, so the meetings can still be recovered from them.",
+      "Start empty",
+      async () => {
+        const r = await commands.meetingsStoreSetAside();
+        if (r.status !== "ok") toast.error(r.error);
+        retryLoad();
+      },
+    );
 
   // Debounced save, through the bridge's single FIFO queue.
   useEffect(() => {
@@ -359,10 +383,13 @@ export const useMeetingsController = () => {
     // few months), so serialising it for changes that the timer then discards
     // was wasted work on the UI thread.
     const t = window.setTimeout(() => {
-      const payload = JSON.stringify(meetings);
+      const payload = JSON.stringify(meetingsRef.current);
+      if (!saveGate.needsSave(payload)) return;
+      saveGate.queued(payload);
       void meetingsBridge.save(payload).then((r) => {
-        if (!r.ok) toast.error(`Couldn't save meetings: ${r.error}`);
-        else lastSavedRef.current = payload;
+        if (r.ok) return;
+        saveGate.failed(payload);
+        toast.error(`Couldn't save meetings: ${r.error}`);
       });
     }, 500);
     return () => window.clearTimeout(t);
@@ -1193,9 +1220,14 @@ export const useMeetingsController = () => {
           toast.message("Meetings was closed — open Meetings and delete again.");
           return;
         }
+        // A file that is in use is deleted at the next start (1.59).
         [gone?.micPath, gone?.systemPath].forEach((p) => {
           if (p) commands.meetingDeleteRecording(p).catch(() => {});
         });
+        void meetingsBridge.forget(id).then((r) => {
+          if (!r.ok) toast.warning(`The meeting is deleted, but a copy of your library still has it: ${r.error}`);
+        });
+        meetingsRef.current = meetingsRef.current.filter((m) => m.id !== id);
         setMeetings((prev) => {
           const next = prev.filter((m) => m.id !== id);
           if (id === activeIdRef.current) setActiveId(next[0]?.id ?? null);
@@ -1281,6 +1313,8 @@ export const useMeetingsController = () => {
     setHighlight,
     storeReady,
     storeLoadError,
+    retryLoad,
+    startWithEmptyLibrary,
     // jobs
     job,
     task,

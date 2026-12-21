@@ -30,6 +30,10 @@
 
 import { applyMeetingPatch } from "../components/meetings/titles";
 
+/** How the backend's error starts when the library file is there but damaged
+ *  (`DAMAGED` in meeting_library.rs). Only then can it be set aside. */
+export const LIBRARY_DAMAGED = "The meetings file is damaged";
+
 export type MeetingPatch = Record<string, unknown>;
 export type MeetingDoc = Record<string, unknown> & { id: string };
 
@@ -60,6 +64,8 @@ export type SaveResult = { ok: true } | { ok: false; error: string };
 export interface StoreIO {
   load(): Promise<LoadResult>;
   save(json: string): Promise<SaveResult>;
+  /** 1.59: remove a meeting from the library and every copy kept beside it. */
+  forget(id: string): Promise<SaveResult>;
 }
 
 export interface MeetingsBridge {
@@ -76,6 +82,8 @@ export interface MeetingsBridge {
   load(): Promise<LoadResult>;
   /** Write meetings.json, in queue order. */
   save(json: string): Promise<SaveResult>;
+  /** 1.59: a person deleted this meeting: remove it for good, in queue order. */
+  forget(id: string): Promise<SaveResult>;
   /** Deliver a patch to an existing meeting (see the rules above). */
   deliverPatch(id: string, patch: MeetingPatch): Promise<DeliveryOutcome>;
   /** Deliver a brand-new meeting. `select` asks a mounted view to show it. */
@@ -194,6 +202,7 @@ export function createMeetingsBridge(io: StoreIO): MeetingsBridge {
     },
     load: () => serial(() => io.load()),
     save: (json) => serial(() => io.save(json)),
+    forget: (id) => serial(() => io.forget(id)),
     deliverPatch: (id, patch) =>
       route(
         (p) => p.applyPatch(id, patch),

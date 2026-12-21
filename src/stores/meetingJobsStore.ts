@@ -65,6 +65,16 @@ export const meetingsBridge = createMeetingsBridge({
       return { ok: false as const, error: errText(e) };
     }
   },
+  forget: async (id) => {
+    try {
+      const r = await commands.meetingsStoreForget(id);
+      return r.status === "ok"
+        ? { ok: true as const }
+        : { ok: false as const, error: String(r.error) };
+    } catch (e) {
+      return { ok: false as const, error: errText(e) };
+    }
+  },
   save: async (json) => {
     try {
       const r = await commands.meetingsStoreSave(json);
@@ -137,7 +147,7 @@ export interface TranscriptSegLike {
   speaker?: number | null;
 }
 
-/** 1.46: how a call rebuild ended. "landed": the new transcript is saved. "busy":
+/** 1.46: how a call rebuild (1.59: or a room one) ended. "landed": the new transcript is saved. "busy":
  *  another job held the slot, nothing ran. "missing": the meeting was deleted
  *  meanwhile. "failed": it ran and did not produce or save a transcript. */
 export type CallRebuildOutcome = "landed" | "busy" | "missing" | "failed";
@@ -218,20 +228,22 @@ interface MeetingJobsState {
   }) => Promise<boolean>;
 
   /** 1.45 (B3): rebuild a room meeting's transcript by speaker from its recording.
-   *  Resolves true when the new transcript landed. */
+   *  1.59: resolves with how it ended, as `callTranscript` does. */
   roomTranscript: (args: {
     meetingId: string;
     title: string;
     micPath: string;
     /** Review M6: the current lines; any no rebuilt piece covers are kept. */
     existing: TranscriptSegLike[];
+    /** The automatic run after Stop: "busy" is the caller's to deal with, not a toast. */
+    quiet?: boolean;
     /** As for `transcribe`: generate notes from the new transcript after. */
     thenNotes?: {
       buildText: (t: TranscriptPatch) => string;
       prompt: string;
       trimKey: string;
     };
-  }) => Promise<boolean>;
+  }) => Promise<CallRebuildOutcome>;
 
   /** 1.46: rebuild a call's transcript from its two recordings: the far end split by
    *  caller, both sides found by the speaker model, not by loudness. Resolves true
@@ -869,13 +881,16 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
       }
     },
 
-    roomTranscript: async ({ meetingId, title, micPath, existing, thenNotes }) => {
+    roomTranscript: async ({ meetingId, title, micPath, existing, quiet, thenNotes }) => {
       const claim = claimTask({
         kind: "speakers",
         meetingId,
         label: `transcribing the room in “${title}”`,
       });
-      if (claim === null) return refuse();
+      if (claim === null) {
+        if (!quiet) refuse();
+        return "busy";
+      }
       try {
         const r = await commands.meetingRoomTranscript(
           micPath,
@@ -890,7 +905,7 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
         const { segments, speakers, failed } = r.data;
         if (segments.length === 0) {
           toast.message("No speech was found in the room recording. The live transcript was kept.");
-          return false;
+          return "failed";
         }
         const patch = {
           transcript: segments,
@@ -905,7 +920,7 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
         });
         if (outcome === "missing" || outcome === "failed") {
           reportLanding(outcome, ROOM_MSGS, meetingId, "transcript");
-          return false;
+          return outcome;
         }
         if (failed > 0) {
           toast.warning(
@@ -914,12 +929,12 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
         }
         if (!thenNotes) {
           reportLanding(outcome, ROOM_MSGS, meetingId, "transcript");
-          return true;
+          return "landed";
         }
         const text = thenNotes.buildText(patch as TranscriptPatch);
         if (!text.trim()) {
           toast.message("No speech found to post-process.");
-          return true;
+          return "landed";
         }
         releaseTask(claim);
         void notesJob({
@@ -930,7 +945,7 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
           prompt: thenNotes.prompt,
           trimKey: thenNotes.trimKey,
         });
-        return true;
+        return "landed";
       } catch (e) {
         toast.error(`Transcribing the room failed: ${errText(e)}. The live transcript was kept.`);
         logActivity({
@@ -939,7 +954,7 @@ export const useMeetingJobs = create<MeetingJobsState>((set, get) => {
           detail: errText(e),
           target: { section: "meetings", meetingId, tab: "audio" },
         });
-        return false;
+        return "failed";
       } finally {
         releaseTask(claim);
       }

@@ -136,7 +136,7 @@ function App() {
                   loading: "Downloading update…",
                   success: "Update installed — restarting…",
                   error: (err: unknown) => {
-                    if (isInstallBusy(err)) return t("footer.updateFinishMeetingFirst");
+                    if (isInstallBusy(err)) return t("footer.updateStillWorking");
                     openUrl(e.payload.url).catch(() => {});
                     return "Install failed — opening the release page instead.";
                   },
@@ -207,7 +207,7 @@ function App() {
                   loading: "Downloading update…",
                   success: "Update installed — restarting…",
                   error: (err: unknown) => {
-                    if (isInstallBusy(err)) return t("footer.updateFinishMeetingFirst");
+                    if (isInstallBusy(err)) return t("footer.updateStillWorking");
                     openUrl(RELEASES_PAGE).catch(() => {});
                     return "Install failed — opening the release page instead.";
                   },

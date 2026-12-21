@@ -705,7 +705,18 @@ pub(crate) fn timing_problem(segs: &[crate::meeting::TranscriptSeg]) -> Option<&
 /// One separation at a time (review L8): two runs would write the same model files.
 static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-struct RunGuard;
+/// Held while one runs. Kōrero 1.59: it also counts as busy, so an update never
+/// restarts Kōrero in the middle of a rebuild.
+pub(crate) struct RunGuard(#[allow(dead_code)] crate::update_check::BusyGuard);
+
+impl RunGuard {
+    pub(crate) fn claim() -> Result<Self, String> {
+        if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err("Speakers are already being separated. Try again when that finishes.".into());
+        }
+        Ok(RunGuard(crate::update_check::BusyGuard::new()))
+    }
+}
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
@@ -754,10 +765,7 @@ pub async fn meeting_separate_speakers(
     if let Some(why) = timing_problem(&segments) {
         return Err(why.to_string());
     }
-    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return Err("Speakers are already being separated. Try again when that finishes.".into());
-    }
-    let _running = RunGuard;
+    let _running = RunGuard::claim()?;
     let started = Instant::now();
     let dir = crate::portable::models_dir(&app)
         .map_err(|err| format!("Could not find the models folder: {err}"))?
@@ -1035,10 +1043,7 @@ pub async fn meeting_room_transcript(
 ) -> Result<RoomTranscript, String> {
     crate::commands::require_main_window(&caller)?;
     use tauri::Manager;
-    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return Err("Speakers are already being separated. Try again when that finishes.".into());
-    }
-    let _running = RunGuard;
+    let _running = RunGuard::claim()?;
     let started = Instant::now();
     let dir = crate::portable::models_dir(&app)
         .map_err(|err| format!("Could not find the models folder: {err}"))?
@@ -1192,10 +1197,7 @@ pub async fn meeting_call_transcript(
     if let Some(why) = call_timing_problem(&existing) {
         return Err(why.to_string());
     }
-    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return Err("Speakers are already being separated. Try again when that finishes.".into());
-    }
-    let _running = RunGuard;
+    let _running = RunGuard::claim()?;
     let started = Instant::now();
     let dir = crate::portable::models_dir(&app)
         .map_err(|err| format!("Could not find the models folder: {err}"))?
