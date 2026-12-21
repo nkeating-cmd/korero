@@ -3,7 +3,7 @@ use crate::helpers::clamshell;
 use crate::settings::{get_settings, AppSettings};
 use crate::utils;
 use log::{debug, error, info};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::Manager;
@@ -135,6 +135,16 @@ fn create_audio_recorder(
             move |levels| {
                 utils::emit_levels(&app_handle, &levels);
             }
+        })
+        // Kōrero 1.59 (N2): the microphone went away mid-dictation. Finish now,
+        // as the Stop button would, rather than let the person talk to nothing.
+        .with_lost_callback({
+            let app_handle = app_handle.clone();
+            move || {
+                if let Some(c) = app_handle.try_state::<crate::TranscriptionCoordinator>() {
+                    c.notify_finish_active();
+                }
+            }
         });
 
     Ok(recorder)
@@ -153,6 +163,8 @@ pub struct AudioRecordingManager {
     is_recording: Arc<Mutex<bool>>,
     did_mute: Arc<Mutex<bool>>,
     close_generation: Arc<AtomicU64>,
+    /// The microphone went away during the recording that just stopped.
+    lost_mid_recording: Arc<AtomicBool>,
 }
 
 impl AudioRecordingManager {
@@ -176,6 +188,7 @@ impl AudioRecordingManager {
             is_recording: Arc::new(Mutex::new(false)),
             did_mute: Arc::new(Mutex::new(false)),
             close_generation: Arc::new(AtomicU64::new(0)),
+            lost_mid_recording: Arc::new(AtomicBool::new(false)),
         };
 
         // Always-on?  Open immediately.
@@ -384,14 +397,35 @@ impl AudioRecordingManager {
         Ok(())
     }
 
+    fn stream_lost(&self) -> bool {
+        self.recorder
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(AudioRecorder::stream_lost)
+    }
+
+    /// Kōrero 1.59: true once after a recording whose microphone went away.
+    pub fn take_microphone_lost(&self) -> bool {
+        self.lost_mid_recording.swap(false, Ordering::SeqCst)
+    }
+
     /* ---------- recording --------------------------------------------------- */
 
     pub fn try_start_recording(&self, binding_id: &str) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
 
         if let RecordingState::Idle = *state {
+            self.lost_mid_recording.store(false, Ordering::SeqCst);
+            // Kōrero 1.59 (N2): a stream whose device went away still counts as
+            // open. Close it, so it is opened again (always-on included).
+            let lost = self.stream_lost();
+            if lost {
+                info!("The microphone stream had ended; opening it again");
+                self.stop_microphone_stream();
+            }
             // Ensure microphone is open in on-demand mode
-            if matches!(*self.mode.lock().unwrap(), MicrophoneMode::OnDemand) {
+            if lost || matches!(*self.mode.lock().unwrap(), MicrophoneMode::OnDemand) {
                 // Cancel any pending lazy close
                 self.close_generation.fetch_add(1, Ordering::SeqCst);
                 if let Err(e) = self.start_microphone_stream() {
@@ -459,6 +493,8 @@ impl AudioRecordingManager {
                     error!("Recorder not available");
                     Vec::new()
                 };
+                self.lost_mid_recording
+                    .store(self.stream_lost(), Ordering::SeqCst);
 
                 *self.is_recording.lock().unwrap() = false;
 

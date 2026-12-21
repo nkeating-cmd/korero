@@ -36,7 +36,14 @@ pub struct AudioRecorder {
     worker_handle: Option<std::thread::JoinHandle<()>>,
     vad: Option<Arc<Mutex<Box<dyn vad::VoiceActivityDetector>>>>,
     level_cb: Option<Arc<dyn Fn(Vec<f32>) + Send + Sync + 'static>>,
+    lost_cb: Option<LostCallback>,
+    /// Set by the worker when the open device stopped for good (unplugged).
+    lost: Arc<AtomicBool>,
 }
+
+/// Called once, on the worker thread, when the microphone goes away while it
+/// is recording. It must not call back into the recorder.
+type LostCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 
 impl AudioRecorder {
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
@@ -46,6 +53,8 @@ impl AudioRecorder {
             worker_handle: None,
             vad: None,
             level_cb: None,
+            lost_cb: None,
+            lost: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -60,6 +69,21 @@ impl AudioRecorder {
     {
         self.level_cb = Some(Arc::new(cb));
         self
+    }
+
+    /// Kōrero 1.59 (N2): what to do when the microphone goes away mid-recording.
+    pub fn with_lost_callback<F>(mut self, cb: F) -> Self
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.lost_cb = Some(Arc::new(cb));
+        self
+    }
+
+    /// The open device has stopped for good. `close` then `open` to go on:
+    /// `open` alone returns early while the old worker is still there.
+    pub fn stream_lost(&self) -> bool {
+        self.worker_handle.is_some() && self.lost.load(Ordering::SeqCst)
     }
 
     pub fn open(&mut self, device: Option<Device>) -> Result<(), Box<dyn std::error::Error>> {
@@ -83,6 +107,9 @@ impl AudioRecorder {
         let vad = self.vad.clone();
         // Move the optional level callback into the worker thread
         let level_cb = self.level_cb.clone();
+        let lost_cb = self.lost_cb.clone();
+        self.lost = Arc::new(AtomicBool::new(false));
+        let lost = self.lost.clone();
 
         let worker = std::thread::spawn(move || {
             let stop_flag = Arc::new(AtomicBool::new(false));
@@ -159,7 +186,16 @@ impl AudioRecorder {
                 Ok((stream, sample_rate)) => {
                     let _ = init_tx.send(Ok(()));
                     // Keep the stream alive while we process samples.
-                    run_consumer(sample_rate, vad, sample_rx, cmd_rx, level_cb, stop_flag);
+                    run_consumer(
+                        sample_rate,
+                        vad,
+                        sample_rx,
+                        cmd_rx,
+                        level_cb,
+                        stop_flag,
+                        lost_cb,
+                        lost,
+                    );
                     drop(stream);
                 }
                 Err(error_message) => {
@@ -398,6 +434,11 @@ mod tests {
     }
 }
 
+/// How long to wait for audio before looking at the commands anyway, so Stop
+/// still works when a device goes quiet without reporting an error.
+const STALL_POLL: Duration = Duration::from_millis(250);
+
+#[allow(clippy::too_many_arguments)]
 fn run_consumer(
     in_sample_rate: u32,
     vad: Option<Arc<Mutex<Box<dyn vad::VoiceActivityDetector>>>>,
@@ -405,6 +446,8 @@ fn run_consumer(
     cmd_rx: mpsc::Receiver<Cmd>,
     level_cb: Option<Arc<dyn Fn(Vec<f32>) + Send + Sync + 'static>>,
     stop_flag: Arc<AtomicBool>,
+    lost_cb: Option<LostCallback>,
+    lost: Arc<AtomicBool>,
 ) {
     let mut frame_resampler = FrameResampler::new(
         in_sample_rate as usize,
@@ -455,37 +498,63 @@ fn run_consumer(
     }
 
     loop {
-        let chunk = match sample_rx.recv() {
-            Ok(c) => c,
-            Err(_) => break, // stream closed
-        };
-
-        let raw = match chunk {
-            AudioChunk::Samples(s) => s,
-            AudioChunk::EndOfStream => continue,
-        };
-
-        // ---------- spectrum processing ---------------------------------- //
-        if let Some(buckets) = visualizer.feed(&raw) {
-            if let Some(cb) = &level_cb {
-                cb(buckets);
+        // Kōrero 1.59 (N2): when the device goes away the audio channel closes.
+        // The worker used to end there, taking everything recorded so far with
+        // it. Now it stays to answer Stop with what it has.
+        let raw = if lost.load(Ordering::SeqCst) {
+            None
+        } else {
+            match sample_rx.recv_timeout(STALL_POLL) {
+                Ok(AudioChunk::Samples(s)) => Some(s),
+                Ok(AudioChunk::EndOfStream) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    log::warn!("The microphone stream ended (recording: {recording})");
+                    lost.store(true, Ordering::SeqCst);
+                    if recording {
+                        if let Some(cb) = &lost_cb {
+                            cb();
+                        }
+                    }
+                    None
+                }
             }
+        };
+
+        if let Some(raw) = raw {
+            // ---------- spectrum processing ---------------------------------- //
+            if let Some(buckets) = visualizer.feed(&raw) {
+                if let Some(cb) = &level_cb {
+                    cb(buckets);
+                }
+            }
+
+            // ---------- existing pipeline ------------------------------------ //
+            // korero-denoise-main: denoise the raw 48 kHz stream before resampling.
+            // Gated on `recording` so we never burn CPU (or advance RNNoise state)
+            // on idle/always-on audio when the user isn't dictating.
+            let raw = match denoiser.as_mut() {
+                Some(d) if recording && crate::denoise::is_enabled() => d.process(&raw),
+                _ => raw,
+            };
+            frame_resampler.push(&raw, &mut |frame: &[f32]| {
+                handle_frame(frame, recording, &vad, &mut processed_samples)
+            });
         }
 
-        // ---------- existing pipeline ------------------------------------ //
-        // korero-denoise-main: denoise the raw 48 kHz stream before resampling.
-        // Gated on `recording` so we never burn CPU (or advance RNNoise state)
-        // on idle/always-on audio when the user isn't dictating.
-        let raw = match denoiser.as_mut() {
-            Some(d) if recording && crate::denoise::is_enabled() => d.process(&raw),
-            _ => raw,
-        };
-        frame_resampler.push(&raw, &mut |frame: &[f32]| {
-            handle_frame(frame, recording, &vad, &mut processed_samples)
-        });
-
-        // non-blocking check for a command
-        while let Ok(cmd) = cmd_rx.try_recv() {
+        // Commands: checked between chunks, or waited for once there are no more.
+        loop {
+            let cmd = if lost.load(Ordering::SeqCst) {
+                match cmd_rx.recv() {
+                    Ok(cmd) => cmd,
+                    Err(_) => return, // the recorder is gone
+                }
+            } else {
+                match cmd_rx.try_recv() {
+                    Ok(cmd) => cmd,
+                    Err(_) => break,
+                }
+            };
             match cmd {
                 Cmd::Start => {
                     stop_flag.store(false, Ordering::Relaxed);
@@ -494,6 +563,12 @@ fn run_consumer(
                     visualizer.reset();
                     if let Some(v) = &vad {
                         v.lock().unwrap().reset();
+                    }
+                    // Started just as the device went away: say so at once.
+                    if lost.load(Ordering::SeqCst) {
+                        if let Some(cb) = &lost_cb {
+                            cb();
+                        }
                     }
                 }
                 Cmd::Stop(reply_tx) => {
@@ -517,7 +592,9 @@ fn run_consumer(
                                 });
                             }
                             Ok(AudioChunk::EndOfStream) => break,
-                            Err(_) => {
+                            // The device went away: every sample it sent is in.
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
                                 log::warn!("Timed out waiting for EndOfStream from audio callback");
                                 break;
                             }
@@ -551,5 +628,101 @@ fn run_consumer(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod lost_microphone_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct Rig {
+        audio: mpsc::Sender<AudioChunk>,
+        cmd: mpsc::Sender<Cmd>,
+        lost: Arc<AtomicBool>,
+        told: Arc<AtomicUsize>,
+        worker: std::thread::JoinHandle<()>,
+    }
+
+    fn rig() -> Rig {
+        let (audio, audio_rx) = mpsc::channel();
+        let (cmd, cmd_rx) = mpsc::channel();
+        let lost = Arc::new(AtomicBool::new(false));
+        let told = Arc::new(AtomicUsize::new(0));
+        let (l, t) = (lost.clone(), told.clone());
+        let worker = std::thread::spawn(move || {
+            let cb: LostCallback = Arc::new(move || {
+                t.fetch_add(1, Ordering::SeqCst);
+            });
+            let stop = Arc::new(AtomicBool::new(false));
+            run_consumer(16_000, None, audio_rx, cmd_rx, None, stop, Some(cb), l);
+        });
+        Rig { audio, cmd, lost, told, worker }
+    }
+
+    fn ask_stop(cmd: &mpsc::Sender<Cmd>) -> Vec<f32> {
+        let (tx, rx) = mpsc::channel();
+        cmd.send(Cmd::Stop(tx)).expect("the worker is still there");
+        rx.recv_timeout(Duration::from_secs(10)).expect("Stop is answered")
+    }
+
+    fn second() -> AudioChunk {
+        AudioChunk::Samples(vec![0.25; 16_000])
+    }
+
+    /// N2: unplugging the microphone used to discard the whole dictation.
+    #[test]
+    fn what_was_said_before_the_microphone_went_is_kept() {
+        let r = rig();
+        r.cmd.send(Cmd::Start).unwrap();
+        r.audio.send(second()).unwrap(); // Start is read after this one
+        for _ in 0..3 {
+            r.audio.send(second()).unwrap();
+        }
+        drop(r.audio);
+        let t = std::time::Instant::now();
+        while r.told.load(Ordering::SeqCst) == 0 {
+            assert!(t.elapsed() < Duration::from_secs(10), "nobody was told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let got = ask_stop(&r.cmd);
+        assert!(got.len() >= 48_000 - 480, "3 s kept, got {}", got.len());
+        assert!(r.lost.load(Ordering::SeqCst));
+        assert_eq!(r.told.load(Ordering::SeqCst), 1);
+        r.cmd.send(Cmd::Shutdown).unwrap();
+        r.worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_microphone_lost_while_idle_is_noted_but_nobody_is_told() {
+        let r = rig();
+        r.audio.send(second()).unwrap();
+        drop(r.audio);
+        // At most the resampler's last part-frame (30 ms), as before 1.59.
+        assert!(ask_stop(&r.cmd).len() <= 480);
+        assert!(r.lost.load(Ordering::SeqCst));
+        assert_eq!(r.told.load(Ordering::SeqCst), 0);
+        // The next recording can't work on this stream: told at once.
+        r.cmd.send(Cmd::Start).unwrap();
+        assert!(ask_stop(&r.cmd).is_empty());
+        assert_eq!(r.told.load(Ordering::SeqCst), 1);
+        drop(r.cmd);
+        r.worker.join().unwrap();
+    }
+
+    /// A device that goes quiet without an error must not hang Stop for ever.
+    #[test]
+    fn stop_is_answered_when_the_device_stalls() {
+        let r = rig();
+        r.cmd.send(Cmd::Start).unwrap();
+        r.audio.send(second()).unwrap();
+        r.audio.send(second()).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let got = ask_stop(&r.cmd);
+        assert!(got.len() >= 16_000 - 480, "got {}", got.len());
+        assert!(!r.lost.load(Ordering::SeqCst));
+        drop(r.audio);
+        drop(r.cmd);
+        r.worker.join().unwrap();
     }
 }

@@ -998,8 +998,16 @@ pub(crate) fn merge_room(
 
 /// Review M5: the live meeting has the speech engine first. While a meeting (or the
 /// audio test) is recording, a background rebuild waits between steps.
-fn yield_to_meeting() {
-    while crate::meeting::is_meeting_active() {
+/// Kōrero 1.59 (N1): so does a dictation, from the moment it starts until its words
+/// are out. Never "while the engine is busy": the rebuild would wait for itself.
+fn yield_to_live(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    while crate::meeting::is_meeting_active()
+        || crate::managers::engine_slot::person_waiting()
+        || app
+            .try_state::<std::sync::Arc<crate::managers::audio::AudioRecordingManager>>()
+            .is_some_and(|a| a.is_recording())
+    {
         std::thread::sleep(Duration::from_millis(500));
     }
 }
@@ -1050,7 +1058,7 @@ pub async fn meeting_room_transcript(
         let diar = {
             let mut engine = Engine::load(&seg_path, &emb_path, engine_threads())?;
             engine.run(&x, |d, t| {
-                yield_to_meeting();
+                yield_to_live(&a);
                 emit_progress(&a, "separate", d as u64, t as u64)
             })?
         };
@@ -1061,7 +1069,7 @@ pub async fn meeting_room_transcript(
             diar.speakers > 1,
             "you",
             |audio| {
-                yield_to_meeting();
+                yield_to_live(&a);
                 crate::meeting::transcribe_retrying(&tm, audio)
             },
             |d, t| emit_progress(&a, "transcribe", d as u64, t as u64),
@@ -1224,7 +1232,7 @@ pub async fn meeting_call_transcript(
             };
             audio_s = audio_s.max(x.len() as f64 / SR as f64);
             let diar = match engine.run(&x, |d, t| {
-                yield_to_meeting();
+                yield_to_live(&a);
                 emit_progress(&a, "separate", d as u64, t as u64)
             }) {
                 Ok(d) => d,
@@ -1243,7 +1251,7 @@ pub async fn meeting_call_transcript(
                 labelled,
                 source,
                 |audio| {
-                    yield_to_meeting();
+                    yield_to_live(&a);
                     crate::meeting::transcribe_retrying(&tm, audio)
                 },
                 |d, t| emit_progress(&a, "transcribe", d as u64, t as u64),

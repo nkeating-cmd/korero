@@ -1,5 +1,6 @@
 use crate::audio_toolkit::{apply_custom_words, filter_transcription_output};
 use crate::managers::audio::AudioRecordingManager;
+use crate::managers::engine_slot::{EngineSlot, Lease, NoEngine};
 use crate::managers::model::{EngineType, ModelManager};
 use crate::settings::{
     get_settings, ModelUnloadTimeout, OrtAcceleratorSetting, WhisperAcceleratorSetting,
@@ -10,7 +11,7 @@ use serde::Serialize;
 use specta::Type;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
@@ -27,6 +28,10 @@ use transcribe_rs::{
     whisper_cpp::{WhisperEngine, WhisperInferenceParams},
     SpeechModel, TranscribeOptions,
 };
+
+/// The longest one job waits for another to finish with the speech engine.
+/// Background jobs use it a piece at a time, so a wait is normally seconds.
+const ENGINE_WAIT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelStateEvent {
@@ -88,7 +93,7 @@ pub struct TranscriptionManager {
     /// `transcribe()` twice and a single slot would keep only the last chunk —
     /// halving the raw text the macron-restored metric is computed from.
     traces: Arc<Mutex<Vec<TranscribeTrace>>>,
-    engine: Arc<Mutex<Option<LoadedEngine>>>,
+    engine: Arc<EngineSlot<LoadedEngine>>,
     model_manager: Arc<ModelManager>,
     app_handle: AppHandle,
     current_model_id: Arc<Mutex<Option<String>>>,
@@ -102,7 +107,7 @@ pub struct TranscriptionManager {
 impl TranscriptionManager {
     pub fn new(app_handle: &AppHandle, model_manager: Arc<ModelManager>) -> Result<Self> {
         let manager = Self {
-            engine: Arc::new(Mutex::new(None)),
+            engine: Arc::new(EngineSlot::new()),
             model_manager,
             app_handle: app_handle.clone(),
             current_model_id: Arc::new(Mutex::new(None)),
@@ -144,7 +149,10 @@ impl TranscriptionManager {
                     let is_recording = app_handle_cloned
                         .try_state::<Arc<AudioRecordingManager>>()
                         .map_or(false, |a| a.is_recording());
-                    if is_recording || crate::meeting::is_meeting_active() {
+                    if is_recording
+                        || crate::meeting::is_meeting_active()
+                        || manager_cloned.engine.is_busy()
+                    {
                         manager_cloned.touch_activity();
                         continue;
                     }
@@ -164,17 +172,12 @@ impl TranscriptionManager {
                                     idle_ms / 1000,
                                     limit_seconds
                                 );
-                                match manager_cloned.unload_model() {
-                                    Ok(()) => {
-                                        let unload_duration = unload_start.elapsed();
-                                        info!(
-                                            "Model unloaded due to inactivity (took {}ms)",
-                                            unload_duration.as_millis()
-                                        );
-                                    }
-                                    Err(e) => {
-                                        error!("Failed to unload idle model: {}", e);
-                                    }
+                                if manager_cloned.unload_if_idle() {
+                                    let unload_duration = unload_start.elapsed();
+                                    info!(
+                                        "Model unloaded due to inactivity (took {}ms)",
+                                        unload_duration.as_millis()
+                                    );
                                 }
                             }
                         }
@@ -188,17 +191,9 @@ impl TranscriptionManager {
         Ok(manager)
     }
 
-    /// Lock the engine mutex, recovering from poison if a previous transcription panicked.
-    fn lock_engine(&self) -> MutexGuard<'_, Option<LoadedEngine>> {
-        self.engine.lock().unwrap_or_else(|poisoned| {
-            warn!("Engine mutex was poisoned by a previous panic, recovering");
-            poisoned.into_inner()
-        })
-    }
-
+    /// A speech model is loaded. True while a job is using it too.
     pub fn is_model_loaded(&self) -> bool {
-        let engine = self.lock_engine();
-        engine.is_some()
+        self.engine.is_loaded()
     }
 
     /// Atomically check whether a model load is in progress and, if not, mark
@@ -221,17 +216,34 @@ impl TranscriptionManager {
         let unload_start = std::time::Instant::now();
         debug!("Starting to unload model");
 
-        {
-            let mut engine = self.lock_engine();
-            // Dropping the engine frees all resources
-            *engine = None;
-        }
-        {
-            let mut current_model = self.current_model_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            *current_model = None;
-        }
+        // A job still using the engine finishes on it; it is freed after that.
+        self.engine.clear();
+        self.note_unloaded();
 
-        // Emit unloaded event
+        let unload_duration = unload_start.elapsed();
+        debug!(
+            "Model unloaded manually (took {}ms)",
+            unload_duration.as_millis()
+        );
+        Ok(())
+    }
+
+    /// Kōrero 1.59: unload only if no job has the engine or is waiting for it.
+    /// For every unload the person didn't ask for.
+    fn unload_if_idle(&self) -> bool {
+        let Some(engine) = self.engine.take_if_idle() else {
+            return false;
+        };
+        drop(engine);
+        self.note_unloaded();
+        true
+    }
+
+    fn note_unloaded(&self) {
+        *self
+            .current_model_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let _ = self.app_handle.emit(
             "model-state-changed",
             ModelStateEvent {
@@ -241,13 +253,6 @@ impl TranscriptionManager {
                 error: None,
             },
         );
-
-        let unload_duration = unload_start.elapsed();
-        debug!(
-            "Model unloaded manually (took {}ms)",
-            unload_duration.as_millis()
-        );
-        Ok(())
     }
 
     /// Kōrero 1.43 (F-143-VRAM): free the speech model's graphics memory so a
@@ -259,8 +264,7 @@ impl TranscriptionManager {
     /// Never waits and never interrupts: if a load is under way or a
     /// transcription holds the engine, it does nothing and returns false.
     /// Holding `is_loading` for the whole step means no load can start
-    /// half-way (same lock order as `transcribe_traced`: is_loading, then
-    /// engine). The next dictation or transcription reloads the model, as it
+    /// half-way. The next dictation or transcription reloads the model, as it
     /// does after the idle unload.
     pub fn release_for_local_llm(&self) -> bool {
         let is_loading = self
@@ -270,31 +274,9 @@ impl TranscriptionManager {
         if *is_loading {
             return false;
         }
-        let mut engine = match self.engine.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return false,
-        };
-        if engine.is_none() {
-            return false;
-        }
-        *engine = None;
-        *self
-            .current_model_id
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        drop(engine);
+        let freed = self.unload_if_idle();
         drop(is_loading);
-        let _ = self.app_handle.emit(
-            "model-state-changed",
-            ModelStateEvent {
-                event_type: "unloaded".to_string(),
-                model_id: None,
-                model_name: None,
-                error: None,
-            },
-        );
-        true
+        freed
     }
 
     fn now_ms() -> u64 {
@@ -316,12 +298,9 @@ impl TranscriptionManager {
     pub fn maybe_unload_immediately(&self, context: &str) {
         let settings = get_settings(&self.app_handle);
         if settings.model_unload_timeout == ModelUnloadTimeout::Immediately
-            && self.is_model_loaded()
+            && self.unload_if_idle()
         {
-            info!("Immediately unloading model after {}", context);
-            if let Err(e) = self.unload_model() {
-                warn!("Failed to immediately unload model: {}", e);
-            }
+            info!("Unloaded the model immediately after {}", context);
         }
     }
 
@@ -480,10 +459,7 @@ impl TranscriptionManager {
         };
 
         // Update the current engine and model ID
-        {
-            let mut engine = self.lock_engine();
-            *engine = Some(loaded_engine);
-        }
+        self.engine.set(loaded_engine);
         {
             let mut current_model = self.current_model_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *current_model = Some(model_id.to_string());
@@ -543,6 +519,39 @@ impl TranscriptionManager {
                 error!("Failed to load model: {}", e);
             }
         });
+    }
+
+    /// Wait for a load in progress to end, however it ends.
+    fn wait_for_load(&self) {
+        let mut is_loading = self
+            .is_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *is_loading {
+            is_loading = self
+                .loading_condvar
+                .wait(is_loading)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Kōrero 1.59 (N1): the engine, for one job. `is_loading` is never held
+    /// while waiting: a dictation that starts meanwhile must not block on it.
+    fn borrow_engine(&self) -> Result<Lease<'_, LoadedEngine>> {
+        self.wait_for_load();
+        let mut got = self.engine.checkout(ENGINE_WAIT);
+        if matches!(got, Err(NoEngine::Empty)) {
+            // Never loaded, unloaded, or lost to another job's panic.
+            self.initiate_model_load();
+            self.wait_for_load();
+            got = self.engine.checkout(ENGINE_WAIT);
+        }
+        got.map_err(|why| match why {
+            NoEngine::Empty => anyhow::anyhow!("Model is not loaded for transcription."),
+            NoEngine::TimedOut => {
+                anyhow::anyhow!("The speech model is still busy with other work.")
+            }
+        })
     }
 
     pub fn get_current_model(&self) -> Option<String> {
@@ -619,20 +628,6 @@ impl TranscriptionManager {
             return Ok(TranscribeTrace::default());
         }
 
-        // Check if model is loaded, if not try to load it
-        {
-            // If the model is loading, wait for it to complete.
-            let mut is_loading = self.is_loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            while *is_loading {
-                is_loading = self.loading_condvar.wait(is_loading).unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-
-            let engine_guard = self.lock_engine();
-            if engine_guard.is_none() {
-                return Err(anyhow::anyhow!("Model is not loaded for transcription."));
-            }
-        }
-
         // Get current settings for configuration
         let settings = get_settings(&self.app_handle);
 
@@ -700,26 +695,14 @@ impl TranscriptionManager {
         // We use catch_unwind to prevent engine panics from poisoning the mutex,
         // which would make the app hang indefinitely on subsequent operations.
         let result = {
-            let mut engine_guard = self.lock_engine();
-
-            // Take the engine out so we own it during transcription.
-            // If the engine panics, we simply don't put it back (effectively unloading it)
-            // instead of poisoning the mutex.
-            let mut engine = match engine_guard.take() {
-                Some(e) => e,
-                None => {
-                    return Err(anyhow::anyhow!(
-                        "Model failed to load after auto-load attempt. Please check your model settings."
-                    ));
-                }
-            };
-
-            // Release the lock before transcribing â€” no mutex held during the engine call
-            drop(engine_guard);
+            // Kōrero 1.59: waits its turn if another job has the engine, and
+            // loads it if nothing is loaded. No lock is held while it works.
+            let mut lease = self.borrow_engine()?;
+            let engine = lease.engine();
 
             let transcribe_result = catch_unwind(AssertUnwindSafe(
                 || -> Result<transcribe_rs::TranscriptionResult> {
-                    match &mut engine {
+                    match engine {
                         LoadedEngine::Whisper(whisper_engine) => {
                             let whisper_language = if validated_language == "auto" {
                                 None
@@ -844,14 +827,15 @@ impl TranscriptionManager {
 
             match transcribe_result {
                 Ok(inner_result) => {
-                    // Success or normal error â€” put the engine back
-                    let mut engine_guard = self.lock_engine();
-                    *engine_guard = Some(engine);
+                    // Success or normal error: give the engine back
+                    lease.give_back();
+                    // The idle timer runs from the end of a long job, not its start.
+                    self.touch_activity();
                     inner_result?
                 }
                 Err(panic_payload) => {
-                    // Engine panicked â€” do NOT put it back (it's in an unknown state).
-                    // The engine is dropped here, effectively unloading it.
+                    // Engine panicked: do NOT give it back (it's in an unknown state).
+                    let was_current = lease.discard();
                     let panic_msg = if let Some(s) = panic_payload.downcast_ref::<&str>() {
                         s.to_string()
                     } else if let Some(s) = panic_payload.downcast_ref::<String>() {
@@ -864,24 +848,27 @@ impl TranscriptionManager {
                         panic_msg
                     );
 
-                    // Clear the model ID so it will be reloaded on next attempt
-                    {
-                        let mut current_model = self
-                            .current_model_id
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        *current_model = None;
-                    }
+                    // A model loaded meanwhile is not the one that failed.
+                    if was_current {
+                        // Clear the model ID so it will be reloaded on next attempt
+                        {
+                            let mut current_model = self
+                                .current_model_id
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            *current_model = None;
+                        }
 
-                    let _ = self.app_handle.emit(
-                        "model-state-changed",
-                        ModelStateEvent {
-                            event_type: "unloaded".to_string(),
-                            model_id: None,
-                            model_name: None,
-                            error: Some(format!("Engine panicked: {}", panic_msg)),
-                        },
-                    );
+                        let _ = self.app_handle.emit(
+                            "model-state-changed",
+                            ModelStateEvent {
+                                event_type: "unloaded".to_string(),
+                                model_id: None,
+                                model_name: None,
+                                error: Some(format!("Engine panicked: {}", panic_msg)),
+                            },
+                        );
+                    }
 
                     return Err(anyhow::anyhow!(
                         "Transcription engine panicked: {}. The model has been unloaded and will reload on next attempt.",

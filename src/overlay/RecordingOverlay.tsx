@@ -14,6 +14,16 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 // Kōrero 1.42: three short notices (see overlay.rs `show_overlay_notice`).
 // The pill is the one part of Kōrero you see while dictating, so problems
 // show here, not only as a toast in a main window hidden in the tray.
+/** Kōrero 1.59: notices that are one warning line (kind to text). */
+const PLAIN_NOTICES = {
+  "notice-failed-saved": "overlay.failedSaved",
+  "notice-failed": "overlay.failed",
+  "notice-no-speech": "overlay.noSpeech",
+  "notice-mic-lost": "overlay.micLost",
+  "notice-in-meeting": "overlay.inMeeting",
+} as const;
+const plainNotice = (s: OverlayState): string | undefined => (PLAIN_NOTICES as Record<string, string>)[s];
+
 type OverlayState =
   | "recording"
   | "recording-latched"
@@ -25,7 +35,9 @@ type OverlayState =
   // Kōrero 1.45.1 (D-010): the clean-up outlasted the cursor wait, so the words
   // went in as spoken; the clean-up carries on and, if it succeeds, is filed on
   // the dictation's History entry. Says only what is true when it shows.
-  | "notice-cleanup-late";
+  | "notice-cleanup-late"
+  // Kōrero 1.59: a dictation that gave no text always says why.
+  | keyof typeof PLAIN_NOTICES;
 
 const isRecordingState = (s: OverlayState) => s === "recording" || s === "recording-latched";
 
@@ -229,6 +241,7 @@ const RecordingOverlay: React.FC = () => {
   //   notice-no-mic      warning    | "No microphone found"     | Fix
   //   notice-mic-denied  warning    | "Microphone is blocked"   | Fix
   //   notice-cleanup-late clock     | "Pasted as spoken · clean-up continues" | —
+  //   PLAIN_NOTICES      warning    | one line, see above      | Fix for a lost mic
   const elapsed = startedAtRef.current ? (Date.now() - startedAtRef.current) / 1000 : 0;
   const notice = state.startsWith("notice-");
   const cleaningLabel = promptName
@@ -255,7 +268,7 @@ const RecordingOverlay: React.FC = () => {
         {state === "notice-paste-copied" && (
           <ClipboardCheck className="state-icon notice-icon" size={15} strokeWidth={2} aria-hidden="true" />
         )}
-        {(state === "notice-no-mic" || state === "notice-mic-denied") && (
+        {(state === "notice-no-mic" || state === "notice-mic-denied" || plainNotice(state)) && (
           <TriangleAlert className="state-icon notice-icon" size={15} strokeWidth={2} aria-hidden="true" />
         )}
         {state === "notice-cleanup-late" && (
@@ -309,6 +322,7 @@ const RecordingOverlay: React.FC = () => {
         {state === "notice-cleanup-late" && (
           <span className="pill-label notice-label">{t("overlay.cleanupLate")}</span>
         )}
+        {plainNotice(state) && <span className="pill-label notice-label">{t(plainNotice(state)!)}</span>}
       </div>
 
       <div className="overlay-right">
@@ -334,7 +348,7 @@ const RecordingOverlay: React.FC = () => {
             <X size={13} strokeWidth={2.6} />
           </button>
         )}
-        {(state === "notice-no-mic" || state === "notice-mic-denied") && (
+        {(state === "notice-no-mic" || state === "notice-mic-denied" || state === "notice-mic-lost") && (
           <button type="button" className="pill-text-button pill-fix" onClick={fix} title={t("overlay.fixHint")}>
             {t("overlay.fix")}
           </button>

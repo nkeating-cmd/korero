@@ -1,0 +1,339 @@
+//! Kōrero 1.59: who has the speech engine.
+//!
+//! There is one engine and several jobs that want it: a dictation, the rebuild
+//! of a finished call, an import, a History retry. Up to 1.58 a job took the
+//! engine out of an `Option` while it worked, so a second job found `None` and
+//! failed with "Model is not loaded". A dictation made while a call was being
+//! rebuilt was not pasted.
+//!
+//! Here a second job waits its turn. Rules:
+//! * An engine that comes back from a job is kept only if nothing replaced or
+//!   unloaded it meanwhile (the `generation`), so a model switched mid-job is
+//!   not overwritten by the old one.
+//! * A job that ends without giving its engine back (it panicked) leaves the
+//!   slot empty and wakes the others, who load it again.
+//! * `take_if_idle` never waits and never takes an engine somebody is using or
+//!   waiting for. Unloading on a timer uses that one.
+//!
+//! Generic over the engine, so the rules are tested without a model.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+enum State<E> {
+    Empty,
+    Ready(E),
+    Busy,
+}
+
+struct Inner<E> {
+    state: State<E>,
+    /// Goes up each time the engine is replaced or unloaded.
+    generation: u64,
+    waiting: usize,
+}
+
+pub(crate) struct EngineSlot<E> {
+    inner: Mutex<Inner<E>>,
+    changed: Condvar,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NoEngine {
+    /// Nothing is loaded.
+    Empty,
+    /// Another job kept the engine for the whole wait.
+    TimedOut,
+}
+
+impl<E> EngineSlot<E> {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                state: State::Empty,
+                generation: 0,
+                waiting: 0,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner<E>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An engine is loaded, whether or not a job has it right now.
+    pub(crate) fn is_loaded(&self) -> bool {
+        !matches!(self.lock().state, State::Empty)
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        matches!(self.lock().state, State::Busy)
+    }
+
+    /// Put a newly loaded engine in. A job still running on the old one keeps
+    /// it until it finishes; the old one is then dropped.
+    pub(crate) fn set(&self, engine: E) {
+        let old = {
+            let mut g = self.lock();
+            g.generation += 1;
+            std::mem::replace(&mut g.state, State::Ready(engine))
+        };
+        self.changed.notify_all();
+        // Outside the lock: freeing a model can take a while.
+        drop(old);
+    }
+
+    /// Unload now, because the person asked or the engine must change.
+    pub(crate) fn clear(&self) {
+        let old = {
+            let mut g = self.lock();
+            g.generation += 1;
+            std::mem::replace(&mut g.state, State::Empty)
+        };
+        self.changed.notify_all();
+        drop(old);
+    }
+
+    /// Take the engine out for good, only if no job has it or is waiting.
+    pub(crate) fn take_if_idle(&self) -> Option<E> {
+        let mut g = self.lock();
+        if g.waiting > 0 || !matches!(g.state, State::Ready(_)) {
+            return None;
+        }
+        g.generation += 1;
+        match std::mem::replace(&mut g.state, State::Empty) {
+            State::Ready(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Borrow the engine for one job, waiting while another job has it.
+    pub(crate) fn checkout(&self, limit: Duration) -> Result<Lease<'_, E>, NoEngine> {
+        let deadline = Instant::now() + limit;
+        let mut g = self.lock();
+        g.waiting += 1;
+        let got = loop {
+            match std::mem::replace(&mut g.state, State::Busy) {
+                State::Ready(e) => break Ok(e),
+                State::Empty => {
+                    g.state = State::Empty;
+                    break Err(NoEngine::Empty);
+                }
+                State::Busy => {}
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break Err(NoEngine::TimedOut);
+            }
+            g = self
+                .changed
+                .wait_timeout(g, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        };
+        g.waiting -= 1;
+        let generation = g.generation;
+        drop(g);
+        got.map(|engine| Lease {
+            slot: self,
+            engine: Some(engine),
+            generation,
+        })
+    }
+
+    /// End a job. True if the slot was still this job's to change.
+    fn finish(&self, generation: u64, engine: Option<E>) -> bool {
+        let mut g = self.lock();
+        if g.generation != generation {
+            drop(g);
+            drop(engine);
+            return false;
+        }
+        g.state = match engine {
+            Some(e) => State::Ready(e),
+            None => State::Empty,
+        };
+        drop(g);
+        self.changed.notify_all();
+        true
+    }
+}
+
+/// One job's hold on the engine. Dropping it without `give_back` means the
+/// engine can't be trusted any more, and leaves the slot empty.
+pub(crate) struct Lease<'a, E> {
+    slot: &'a EngineSlot<E>,
+    engine: Option<E>,
+    generation: u64,
+}
+
+impl<E> Lease<'_, E> {
+    pub(crate) fn engine(&mut self) -> &mut E {
+        self.engine.as_mut().expect("a lease holds its engine")
+    }
+
+    pub(crate) fn give_back(mut self) {
+        let engine = self.engine.take();
+        self.slot.finish(self.generation, engine);
+        std::mem::forget(self);
+    }
+
+    /// Drop the engine. True if it was still the current one, so the caller
+    /// knows whether "unloaded" is true of the app as a whole.
+    pub(crate) fn discard(mut self) -> bool {
+        drop(self.engine.take());
+        let current = self.slot.finish(self.generation, None);
+        std::mem::forget(self);
+        current
+    }
+}
+
+impl<E> Drop for Lease<'_, E> {
+    fn drop(&mut self) {
+        drop(self.engine.take());
+        self.slot.finish(self.generation, None);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dictation first
+// ---------------------------------------------------------------------------
+
+static PERSON_WAITING: AtomicUsize = AtomicUsize::new(0);
+
+/// Held while a person waits for words at their cursor or on screen. Long
+/// background jobs check `person_waiting` between pieces and let them go first.
+/// It says nothing about who has the engine, so a job can't wait for itself.
+pub(crate) struct PersonWaiting(());
+
+impl PersonWaiting {
+    pub(crate) fn new() -> Self {
+        PERSON_WAITING.fetch_add(1, Ordering::SeqCst);
+        PersonWaiting(())
+    }
+}
+
+impl Drop for PersonWaiting {
+    fn drop(&mut self) {
+        PERSON_WAITING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn person_waiting() -> bool {
+    PERSON_WAITING.load(Ordering::SeqCst) > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{mpsc, Arc};
+
+    const LONG: Duration = Duration::from_secs(10);
+
+    fn wait_for_a_waiter<E>(s: &EngineSlot<E>) {
+        let t = Instant::now();
+        while s.lock().waiting == 0 {
+            assert!(t.elapsed() < LONG, "nobody started waiting");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// N1: the second job used to fail with "Model is not loaded".
+    #[test]
+    fn a_second_job_waits_and_then_gets_the_engine() {
+        let s = Arc::new(EngineSlot::new());
+        s.set(7);
+        let first = s.checkout(LONG).ok().unwrap();
+        let s2 = s.clone();
+        let (tx, rx) = mpsc::channel();
+        let h = std::thread::spawn(move || {
+            let mut l = s2.checkout(LONG).ok().expect("waits, never fails");
+            tx.send(*l.engine()).unwrap();
+            l.give_back();
+        });
+        wait_for_a_waiter(&s);
+        assert!(rx.try_recv().is_err(), "one job at a time");
+        first.give_back();
+        assert_eq!(rx.recv_timeout(LONG), Ok(7));
+        h.join().unwrap();
+        assert!(s.is_loaded() && !s.is_busy());
+    }
+
+    #[test]
+    fn a_job_that_panics_wakes_the_waiter_to_an_empty_slot() {
+        let s = Arc::new(EngineSlot::new());
+        s.set(1);
+        let l = s.checkout(LONG).ok().unwrap();
+        let s2 = s.clone();
+        let h = std::thread::spawn(move || s2.checkout(LONG).err());
+        wait_for_a_waiter(&s);
+        let started = Instant::now();
+        drop(l);
+        assert_eq!(h.join().unwrap(), Some(NoEngine::Empty));
+        assert!(started.elapsed() < LONG / 2, "woken, not timed out");
+    }
+
+    #[test]
+    fn a_model_switched_mid_job_is_not_overwritten_by_the_old_one() {
+        let s = EngineSlot::new();
+        s.set("old");
+        let l = s.checkout(LONG).ok().unwrap();
+        s.set("new");
+        l.give_back();
+        let mut l = s.checkout(LONG).ok().unwrap();
+        assert_eq!(*l.engine(), "new");
+        assert!(l.discard(), "this one was current");
+    }
+
+    #[test]
+    fn an_old_job_ending_does_not_disturb_the_job_on_the_new_model() {
+        let s = EngineSlot::new();
+        s.set("old");
+        let old = s.checkout(LONG).ok().unwrap();
+        s.set("new");
+        let new = s.checkout(LONG).ok().unwrap();
+        assert!(!old.discard(), "the old engine is no longer the app's");
+        assert!(s.is_busy());
+        new.give_back();
+        assert!(s.is_loaded() && !s.is_busy());
+    }
+
+    #[test]
+    fn unloading_mid_job_leaves_the_slot_empty() {
+        let s = EngineSlot::new();
+        s.set(1);
+        let l = s.checkout(LONG).ok().unwrap();
+        s.clear();
+        l.give_back();
+        assert!(!s.is_loaded());
+    }
+
+    #[test]
+    fn the_timer_never_takes_an_engine_in_use_or_waited_for() {
+        let s = EngineSlot::new();
+        assert!(s.take_if_idle().is_none());
+        s.set(1);
+        let l = s.checkout(LONG).ok().unwrap();
+        assert!(s.take_if_idle().is_none(), "in use");
+        l.give_back();
+        s.lock().waiting = 1;
+        assert!(s.take_if_idle().is_none(), "waited for");
+        s.lock().waiting = 0;
+        assert_eq!(s.take_if_idle(), Some(1));
+        assert!(!s.is_loaded());
+    }
+
+    #[test]
+    fn a_wait_has_an_end_and_leaves_the_running_job_alone() {
+        let s = EngineSlot::new();
+        s.set(1);
+        let l = s.checkout(LONG).ok().unwrap();
+        let r = s.checkout(Duration::from_millis(20)).err();
+        assert_eq!(r, Some(NoEngine::TimedOut));
+        assert!(s.is_busy());
+        l.give_back();
+        assert!(s.take_if_idle().is_some(), "no waiter left behind");
+    }
+}

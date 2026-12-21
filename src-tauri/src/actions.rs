@@ -29,6 +29,29 @@ struct RecordingErrorEvent {
     detail: Option<String>,
 }
 
+/// Kōrero 1.59 (F10): what the pill says when a dictation gave no text. It only
+/// points to History when there is an entry there to retry.
+fn failed_notice(in_history: bool) -> &'static str {
+    if in_history {
+        "notice-failed-saved"
+    } else {
+        "notice-failed"
+    }
+}
+
+/// What the pill says once the words are in, if anything (kind, ms).
+fn after_paste_notice(mic_lost: bool, cleanup_late: bool) -> Option<(&'static str, u64)> {
+    if mic_lost {
+        Some(("notice-mic-lost", 7000))
+    } else if cleanup_late {
+        // D-010: say why the words went in as spoken, where the pill is being
+        // looked at.
+        Some(("notice-cleanup-late", 6000))
+    } else {
+        None
+    }
+}
+
 /// Drop guard that notifies the [`TranscriptionCoordinator`] when the
 /// transcription pipeline finishes — whether it completes normally or panics.
 struct FinishGuard(AppHandle);
@@ -677,6 +700,7 @@ impl ShortcutAction for TranscribeAction {
         // the microphone.
         if crate::meeting::is_meeting_active() {
             log::warn!("Dictation shortcut ignored: a meeting is being recorded.");
+            utils::show_overlay_notice(app, "notice-in-meeting", 2500);
             return;
         }
 
@@ -813,6 +837,9 @@ impl ShortcutAction for TranscribeAction {
 
         let binding_id = binding_id.to_string(); // Clone binding_id for the async task
         let post_process = self.post_process;
+        // Kōrero 1.59 (N1): from here until the words are out, a background
+        // rebuild leaves the speech engine to this dictation.
+        let waiting = crate::managers::engine_slot::PersonWaiting::new();
 
         tauri::async_runtime::spawn(async move {
             let _guard = FinishGuard(ah.clone());
@@ -823,6 +850,7 @@ impl ShortcutAction for TranscribeAction {
 
             let stop_recording_time = Instant::now();
             if let Some(samples) = rm.stop_recording(&binding_id) {
+                let mic_lost = rm.take_microphone_lost();
                 debug!(
                     "Recording stopped and samples retrieved in {:?}, sample count: {}",
                     stop_recording_time.elapsed(),
@@ -830,8 +858,12 @@ impl ShortcutAction for TranscribeAction {
                 );
 
                 if samples.is_empty() {
-                    debug!("Recording produced no audio samples; skipping persistence");
-                    utils::hide_recording_overlay(&ah);
+                    info!("Recording produced no speech (microphone lost: {mic_lost})");
+                    if mic_lost {
+                        utils::show_overlay_notice(&ah, "notice-mic-lost", 7000);
+                    } else {
+                        utils::show_overlay_notice(&ah, "notice-no-speech", 2000);
+                    }
                     change_tray_icon(&ah, TrayIconState::Idle);
                 } else {
                     // Save WAV concurrently with transcription
@@ -847,6 +879,7 @@ impl ShortcutAction for TranscribeAction {
                     // Transcribe concurrently with WAV save
                     let transcription_time = Instant::now();
                     let transcription_result = tm.transcribe(samples);
+                    drop(waiting);
 
                     // Await WAV save and verify
                     let wav_saved = match wav_handle.await {
@@ -947,17 +980,11 @@ impl ShortcutAction for TranscribeAction {
                                                 "Text pasted successfully in {:?}",
                                                 paste_time.elapsed()
                                             );
-                                            if cleanup_late {
-                                                // D-010: say why the words went
-                                                // in as spoken, where the pill
-                                                // is being looked at.
-                                                utils::show_overlay_notice(
-                                                    &ah_clone,
-                                                    "notice-cleanup-late",
-                                                    6000,
-                                                );
-                                            } else {
-                                                utils::hide_recording_overlay(&ah_clone);
+                                            match after_paste_notice(mic_lost, cleanup_late) {
+                                                Some((kind, ms)) => {
+                                                    utils::show_overlay_notice(&ah_clone, kind, ms)
+                                                }
+                                                None => utils::hide_recording_overlay(&ah_clone),
                                             }
                                         }
                                         Err(e) => {
@@ -991,10 +1018,10 @@ impl ShortcutAction for TranscribeAction {
                             }
                         }
                         Err(err) => {
-                            debug!("Global Shortcut Transcription error: {}", err);
+                            error!("Dictation could not be transcribed: {}", err);
                             // Save entry with empty text so user can retry
-                            if wav_saved {
-                                if let Err(save_err) = hm.save_entry(
+                            let in_history = wav_saved
+                                && match hm.save_entry(
                                     file_name,
                                     String::new(),
                                     post_process,
@@ -1002,10 +1029,13 @@ impl ShortcutAction for TranscribeAction {
                                     None,
                                     None,
                                 ) {
-                                    error!("Failed to save failed history entry: {}", save_err);
-                                }
-                            }
-                            utils::hide_recording_overlay(&ah);
+                                    Ok(_) => true,
+                                    Err(e) => {
+                                        error!("Failed to save failed history entry: {}", e);
+                                        false
+                                    }
+                                };
+                            utils::show_overlay_notice(&ah, failed_notice(in_history), 6000);
                             change_tray_icon(&ah, TrayIconState::Idle);
                         }
                     }
@@ -1091,6 +1121,42 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
     );
     map
 });
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_dictation_points_to_history_only_when_it_is_there() {
+        assert_eq!(failed_notice(true), "notice-failed-saved");
+        assert_eq!(failed_notice(false), "notice-failed");
+    }
+
+    #[test]
+    fn a_lost_microphone_is_said_before_a_late_clean_up() {
+        assert_eq!(after_paste_notice(false, false), None);
+        assert_eq!(after_paste_notice(false, true).unwrap().0, "notice-cleanup-late");
+        assert_eq!(after_paste_notice(true, true).unwrap().0, "notice-mic-lost");
+    }
+
+    /// Every notice the backend can send has a line on the pill: an unknown
+    /// kind shows an empty one.
+    #[test]
+    fn the_pill_knows_every_notice() {
+        let pill = include_str!("../../src/overlay/RecordingOverlay.tsx");
+        let here = include_str!("actions.rs");
+        let mut kinds = 0;
+        for part in here.split("\"notice-").skip(1) {
+            let kind = part.split('"').next().unwrap();
+            if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+                continue;
+            }
+            kinds += 1;
+            assert!(pill.contains(&format!("\"notice-{kind}\"")), "notice-{kind}");
+        }
+        assert!(kinds > 8);
+    }
+}
 
 #[cfg(test)]
 mod cleanup_wait_tests {

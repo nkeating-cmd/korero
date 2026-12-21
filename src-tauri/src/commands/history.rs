@@ -87,6 +87,8 @@ pub async fn retry_history_entry_transcription(
         return Err("Recording has no audio samples".to_string());
     }
 
+    // Kōrero 1.59: someone is watching for this, so a rebuild lets it go first.
+    let _waiting = crate::managers::engine_slot::PersonWaiting::new();
     transcription_manager.initiate_model_load();
 
     let tm = Arc::clone(&transcription_manager);
@@ -94,6 +96,7 @@ pub async fn retry_history_entry_transcription(
         .await
         .map_err(|e| format!("Transcription task panicked: {}", e))?
         .map_err(|e| e.to_string())?;
+    drop(_waiting);
 
     if transcription.is_empty() {
         return Err("Recording contains no speech".to_string());

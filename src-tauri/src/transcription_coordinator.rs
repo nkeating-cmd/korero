@@ -321,8 +321,8 @@ fn handle_ptt(
             // Kōrero (v1.18.0, UX roadmap item 5 — zero-latency sequencing):
             // a press during Processing starts the NEXT recording immediately
             // instead of being swallowed ("pipeline busy"). The in-flight
-            // transcription continues in its own task; the model serialises
-            // utterances internally, and ProcessingFinished no longer
+            // transcription continues in its own task; the next one waits its
+            // turn for the engine (engine_slot.rs, 1.59), and ProcessingFinished no longer
             // clobbers a live Recording stage (see the guarded reset).
             Stage::Idle | Stage::Processing => {
                 start(app, stage, binding_id, hotkey_string);
