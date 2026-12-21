@@ -47,6 +47,15 @@ fn moved_on(took: std::time::Duration, then: Option<isize>, now: Option<isize>) 
     took >= LATE && then.is_some() && then != now
 }
 
+/// What the pill says about words that were not pasted because the person has moved on.
+fn late_notice(copied: bool, in_history: bool) -> (&'static str, u64) {
+    if copied {
+        ("notice-late-copied", 8000)
+    } else {
+        (failed_notice(in_history), 7000)
+    }
+}
+
 /// What the pill says when a dictation gave no words (kind, ms).
 fn no_words_notice(mic_lost: bool) -> (&'static str, u64) {
     if mic_lost {
@@ -998,11 +1007,23 @@ impl ShortcutAction for TranscribeAction {
                                 stop_time.elapsed(),
                                 window,
                                 crate::window_info::foreground_window(),
-                            ) && crate::clipboard::leave_late_words(&ah, &processed.final_text).is_ok()
-                            {
-                                info!("Dictation was ready late and the window had changed: copied");
-                                utils::show_overlay_notice(&ah, "notice-late-copied", 8000);
-                                change_tray_icon(&ah, TrayIconState::Idle);
+                            ) {
+                                // Never pasted from here on, even if the copy fails. On the
+                                // main thread, so it can't land in the middle of a paste.
+                                let (ah2, text) = (ah.clone(), processed.final_text);
+                                let in_history = entry_id.is_some();
+                                let run = ah.run_on_main_thread(move || {
+                                    let copied = crate::clipboard::leave_late_words(&ah2, &text);
+                                    info!("Dictation was ready late and the window had changed: {copied:?}");
+                                    let (kind, ms) = late_notice(copied.is_ok(), in_history);
+                                    utils::show_overlay_notice(&ah2, kind, ms);
+                                    change_tray_icon(&ah2, TrayIconState::Idle);
+                                });
+                                if let Err(e) = run {
+                                    error!("Could not leave late words on the clipboard: {e:?}");
+                                    utils::hide_recording_overlay(&ah);
+                                    change_tray_icon(&ah, TrayIconState::Idle);
+                                }
                             } else {
                                 let ah_clone = ah.clone();
                                 let paste_time = Instant::now();
@@ -1181,6 +1202,8 @@ mod notice_tests {
         assert!(!super::moved_on(s(60), Some(1), Some(1)), "still there");
         assert!(!super::moved_on(s(3), Some(1), Some(2)), "as quick as ever: pasted as before");
         assert!(!super::moved_on(s(60), None, Some(2)), "unknown: pasted as before");
+        assert_eq!(super::late_notice(true, true).0, "notice-late-copied");
+        assert_eq!(super::late_notice(false, true).0, "notice-failed-saved", "not copied: said");
     }
 
     #[test]
