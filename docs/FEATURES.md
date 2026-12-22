@@ -4,8 +4,13 @@ The full feature list, grouped by area, with the version each feature arrived in
 
 Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This page lists what Kōrero adds.
 
-## Since the trust release (v1.56–v1.58)
+## Since the trust release (v1.56–v1.59)
 
+- **Dictate while Kōrero is busy** (v1.59). A dictation made while a call is being rebuilt or a file is importing waits its turn and is then pasted. If it was ready late and you have moved to another window, the words are copied for you to paste, and the pill says so.
+- **A microphone that disconnects doesn't lose your words** (v1.59). Kōrero finishes the dictation with what you had already said.
+- **The pill says why a dictation gave no text** (v1.59): it failed and the audio is in History, no speech was heard, the microphone disconnected, or a meeting is being recorded.
+- **Dated copies of your meeting library** (v1.59), one for each of the last 14 days you changed it. A blank or damaged library is reported and can be set aside, and a deleted meeting is removed from the copies too.
+- **Meeting audio is kept until it is transcribed** (v1.59). After 30 days, only recordings whose meeting has a transcript are removed.
 - **Choose and switch meeting devices** (v1.58). Pick the microphone and the call audio for a meeting before you start, or switch either one mid-meeting; the recording stays in time. If the device you chose disappears, Kōrero moves to the Windows default and says so. _Follow default_ follows Windows when its default changes.
 - **"Ollama can't see its models"** (v1.58). When Ollama lists no models at all, usually because an update moved its model folder, Kōrero says so and links to [how to fix it](ollama-model-folder.md), instead of reporting each model as missing. A single missing model offers _Download it_ or _Choose another_.
 - **Install now waits for a meeting** (v1.58). The update button holds off while a meeting is recording, and says why.
@@ -124,7 +129,7 @@ Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This pa
 - **API keys stored in the OS keychain** (Windows Credential Manager), with a one-time migration and clear failure surfacing; the plain-text pre-migration backup is deleted once every key is safely stored (v1.55).
 - **Content-Security-Policy** added to the webview; **filesystem capability narrowed** to the app's own data directory.
 - **Signed updates** — the app installs an update only if its signature matches the public key built into it.
-- CI runs `cargo test --locked` and a frontend build on every push to `main`, with `clippy` as an advisory check. `src-tauri/deny.toml` holds the `cargo-deny` licence, source and advisory rules.
+- CI runs `cargo test --locked`, the frontend tests, lint and a frontend build on every pull request and every push to `main`, with `clippy` as an advisory check. `src-tauri/deny.toml` holds the `cargo-deny` licence, source and advisory rules.
 
 ## Models & acceleration
 

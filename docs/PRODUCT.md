@@ -1,7 +1,7 @@
 ---
 type: product-brief
 app: korero
-reviewed: 2026-11-26
+reviewed: 2026-12-22
 owner: Nic (decides the order); dev-product skill (maintains this file)
 source_of_truth: this file; detail in the Kōrero claude.ai project (KORERO_STATE.md, plans and build notes) and the backlog kept outside the repo
 wip_limit: 3
@@ -81,10 +81,10 @@ A build or enable bet enters Now only on research or a requirement. Keep Now to 
 | B6 | Confirm the second laptop is offered the next release on its own | learn | O4 | E9 | 3 | 1 | next | 2026-10-16 | `KORERO_STATE.md` |
 | B7 | Remember voices across meetings | build | O2 | E10 | 2 | 4 | later | 2026-10-16 | plan D2; must meet E11 if built |
 | B8 | Hybrid meetings (room plus remote people): stop remote speech appearing twice (M5) | learn | O2 | E4, E13 | 2 | 2 | later | 2026-10-16 | plan M5 |
-| B10 | Local AI that sets itself up: Kōrero runs its own Ollama, "Check local AI" explains what is wrong, the setup guide ends checked, and every failed clean-up records why (D-014) | build | O5 | E14, E15 | 4 | 4 | now | 2026-11-17 | `KORERO_LOCAL-AI-BUNDLE_REVIEW_2026-11-17.md` |
+| B10 | Local AI that sets itself up: Kōrero runs its own Ollama, "Check local AI" explains what is wrong, the setup guide ends checked, and every failed clean-up records why (D-014) | build | O5 | E14, E15 | 4 | 4 | done | 2026-11-20 | `KORERO_LOCAL-AI-BUNDLE_REVIEW_2026-11-17.md` |
 | B11 | Numbers, money, percentages, dates, times and measures written as figures on every dictation, rule-based and offline (`audio_toolkit/written_forms.rs`) | build | O3 | E16 | 4 | 3 | done | 2026-11-26 | `KORERO_1.50_NUMBERS-PLAN_2026-11-22.md` |
 | B13 | Known email addresses: a misheard address that sounds like exactly one of the user's own is written as that address on dictation; correcting an address in History offers to remember it (`audio_toolkit/known_addresses.rs`) | build | O3 | E17 | 3 | 2 | done | 2026-11-26 | `KORERO_1.51_KNOWN-ADDRESSES_2026-11-26.md` |
-| B14 | Learn mishearings of names from the corrections the user makes in Dictation history: seen twice, then made automatically on dictation; switches itself off if changed back (`learning.rs`, D-015) | build | O3 | E18 | 4 | 2 | now | 2026-11-26 | `KORERO_LEARNING_APPROACH_2026-11-26.md` |
+| B14 | Learn mishearings of names from the corrections the user makes in Dictation history: seen twice, then made automatically on dictation; switches itself off if changed back (`learning.rs`, D-015) | build | O3 | E18 | 4 | 2 | done | 2026-11-26 | `KORERO_LEARNING_APPROACH_2026-11-26.md` |
 | B15 | Probe: after a paste, can Kōrero read the text back from the applications Nic dictates into, and again after he edits it? Decides whether learning can follow corrections made outside Kōrero | learn | O3 | E18 | 4 | 1 | next | 2026-11-26 | same |
 | B12 | Compare `text-processing-rs` (a Rust port of NVIDIA NeMo's formatting grammars) against B11's tests: replace, borrow grammars, or drop | learn | O3 | E16 | 2 | 2 | later | 2026-11-22 | same |
 | B9 | Record and score the 108-line te reo take; decide on the lexicon work from the number | learn | O3 | E8 | 3 | 2 | later | 2026-09-25 | `KORERO_PLAN_2026-09-25.md` |
@@ -94,6 +94,7 @@ A build or enable bet enters Now only on research or a requirement. Keep Now to 
 Dated one-liners for every reorder, drop or gate decision, newest first. Larger product decisions go to
 `docs/DECISIONS.md`.
 
+- 2026-12-22: B10 shipped in 1.49.0 (20 Nov) and B14 in 1.52.0 (26 Nov), so both are done and **Now is empty (0 of 3)**; Nic picks what comes next. 1.55 to 1.59 were trust, security and reliability releases and work Nic asked for directly, so they were not ranked here. The target dates for O1 and O4 (30 Nov) and O2 and O5 (18 Dec) have passed and their measures have not been taken; 1.59.0 is aimed at O1.
 - 2026-11-26: Nic chose B14 ("red team review and then determine the approach", then "execute, please"). The red team ruled out matching vocabulary by sound as a rewriter: "for an emergency" scores closer to "Fire and Emergency" than "foreign emergency" does, and that phrase is in his own meetings. So a sound match only judges an edit he actually made. B11 and B13 shipped (1.50.0, 1.51.0) and are done; Now holds B10 and B14 (2 of 3). B15 (reading corrections back from other applications) is a probe in Next: nothing is built on it until the probe gives a number, and it stays opt-in.
 - 2026-11-26: Nic chose B13 ("option C is the best one to go. Red team review and then execute"): his own addresses matched by sound, dictation only, exactly one match or nothing; learning comes from corrections made in History (a Remember card), not from reading other apps after pasting, which stays out until he decides on it. Now holds B10, B11 and B13 (3 of 3).
 - 2026-11-22: Nic chose B11 ("I like option A … please execute this"): numbers written as figures by fixed rules on every dictation, both shortcuts, no AI. B12 (the NeMo grammar port) goes to Later at his request. B11 is built without the `text2num` crate the plan named: measured on 22 Nov, the crate handled only plain numbers, and every other rule (money, dates, times, phones, the guards) had to be Kōrero's own, so a client-installed dependency bought little. Defaults until Nic says otherwise: `3:30 pm`, a comma from 1,000, one to nine as words in prose. Now holds B10 and B11 (2 of 3).
