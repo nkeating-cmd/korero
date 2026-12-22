@@ -25,6 +25,7 @@ Nothing you say is lost.
 **Under the hood**
 
 - The frontend tests and lint run on every pull request.
+- Tested live on Windows: a microphone switched off mid-dictation (always-on microphone off and on), a dictation during a long import, and a one-minute call with notes from a local model. Not tried live: a pulled USB cable, sleep during a meeting, an in-room meeting.
 
 ## 1.58.1 (16 Dec 2026)
 
