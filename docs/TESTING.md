@@ -1,15 +1,15 @@
 # Testing Kōrero
 
-Written for 1.46.0 and updated for 1.47.0 (12 November 2026). It says what is tested, by what, where the
+Written for 1.46.0 and updated for 1.59.0 (22 December 2026). It says what is tested, by what, where the
 gaps are, and what a release must pass. Update it when a layer changes.
 
 ## The layers
 
 | Layer | What it proves | Where | Runs | Size now |
 |---|---|---|---|---|
-| Rust unit tests | Pure logic: merging a rebuilt call into the live transcript, caller numbering, timing checks, key storage decisions, notes splitting, corrections | `src-tauri/src/**` (`#[cfg(test)]`) | CI on every PR (Windows), `cargo test --lib` on the build laptop | about 320 tests |
-| Frontend unit tests | Pure logic in TypeScript: speaker labels, paragraph grouping, auto-notes choice, what happens after Stop, search, model fit | `unit-tests/*.test.ts` | `bun run test:unit`; the Playwright workflow runs it on the same PRs, and the release gates run it on the build laptop | 154 tests in 10 files |
-| Browser acceptance check | What the meeting screens show and which backend command a button calls, in a real browser against a stand-in backend | `tests/meeting-reading.spec.ts`, `tests/support/tauriMock.ts` | `bun run test:playwright`; the Playwright workflow runs it on PRs that touch `src/`, `tests/` or `unit-tests/` (switched back on 12 November 2026) | 10 tests |
+| Rust unit tests | Pure logic: merging a rebuilt call into the live transcript, caller numbering, timing checks, key storage decisions, notes splitting, corrections | `src-tauri/src/**` (`#[cfg(test)]`) | CI on every PR (Windows), `cargo test --lib` on the build laptop | 548 tests on Windows |
+| Frontend unit tests | Pure logic in TypeScript: speaker labels, paragraph grouping, auto-notes choice, what happens after Stop, search, model fit | `unit-tests/*.test.ts` | CI on every PR with the lint (since 1.59), and the release gates on the build laptop; `bun run test:unit` | 252 tests in 25 files |
+| Browser acceptance check | What the meeting screens show and which backend command a button calls, in a real browser against a stand-in backend | `tests/*.spec.ts`, `tests/support/tauriMock.ts` | `bun run test:playwright`; the Playwright workflow runs it on PRs that touch `src/`, `tests/` or `unit-tests/` (switched back on 12 November 2026) | 50 tests in 9 files |
 | Real-recording checks | Speech lost by the live loudness gate; caller separation on real call audio | `diarise.rs` ignored tests (`KORERO_CALLS_DIR`, `KORERO_DIARISE_MODELS`) | By hand on the build laptop. Reports numbers only; recordings never leave it | 5 calls measured |
 | Release gates | Type check, lint, licences and advisories (`cargo deny`), secrets (`gitleaks`), signed build, installer hash, update manifest | `gates.ps1`, release kit | Every release | n/a |
 | Installed-app check | The signed build installs over the previous one, keeps its data files byte for byte, starts, and logs no errors | `install.ps1` and the app log | Every release | n/a |
@@ -42,6 +42,11 @@ Every meeting, name and setting in that file is invented.
 | 1.51 an address added under "Your email addresses" is saved in lower case, and text that is not an address is refused | Positive and negative |
 | 1.51 correcting an address in Dictation history offers "Remember this address?"; Remember saves the address and a correction from the heard form | Positive |
 | 1.51 an edit in History that changes no address offers nothing | Negative |
+| 1.59 opening Meetings writes nothing to the library | Negative |
+| 1.59 a damaged library says so and can be set aside; one that is only locked can't be | Guard rail |
+| 1.59 deleting a meeting removes it from the dated copies too | Positive |
+
+The table names the main claims, not all 50 tests: the specs for appearance, learning and voice models aren't listed.
 
 Seen failing (12 November 2026):
 
@@ -71,6 +76,8 @@ Running it where Playwright's pinned Chromium is not installed:
 1. **A real call, end to end, in the app.** Recording, the rebuild after Stop and the
    automatic notes are joined only by unit tests of each part. Before a release that
    changes them: record one two-person call on the build laptop and read the result.
+   Last done for 1.59.0 (22 December 2026) with a one-minute synthetic call: transcript
+   2 s after Stop, notes from a local model after 27 s.
 2. **`meeting_call_transcript` as a whole.** Its parts are tested; the command needs
    the speech and speaker models, which CI does not have. Next step: an ignored Rust
    test that runs it over two short synthetic WAVs when the models are present.
@@ -79,6 +86,9 @@ Running it where Playwright's pinned Chromium is not installed:
 4. **Playing both sides together** (`BothSidesPlayer`). The stand-in backend cannot
    serve audio, so the browser check shows its error state only.
 5. **Recording, tray, global shortcuts, paste, updater.** Windows-only, by hand.
+   For 1.59.0, live: the microphone switched off in Windows mid-dictation (always-on
+   microphone off and on) and a dictation during a long import. Never tested live: a
+   pulled USB cable, sleep during a meeting, _Follow default_ with a real change.
 6. **Settings, Notes, Dictation history, Ask and onboarding screens** have no browser
    check yet. Add one spec per screen when it next changes, reusing `tauriMock.ts`.
 7. **Accessibility.** No automated check. Add axe to the browser check, one page per screen.
