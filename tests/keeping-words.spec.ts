@@ -1,0 +1,225 @@
+import { test, expect, type Page } from "@playwright/test";
+import {
+  argsOf,
+  installTauriMock,
+  invoked,
+  SETTINGS,
+} from "./support/tauriMock";
+
+/**
+ * Kōrero 1.60: words that outlive their recording, note dictations that couldn't be
+ * written out, and what the pill says. Invented data only.
+ */
+const entry = (id: number, text: string, has_audio: boolean) => ({
+  id,
+  file_name: `handy-${id}.wav`,
+  timestamp: 1763600000 + id,
+  saved: false,
+  title: "",
+  transcription_text: text,
+  post_processed_text: null,
+  post_process_prompt: null,
+  post_process_requested: false,
+  post_process_failure: null,
+  has_audio,
+});
+const entries = [
+  entry(2, "Send Mere the agenda for Thursday", true),
+  entry(1, "Book the room in Ōtaki", false),
+];
+const notAsked = {
+  ...SETTINGS,
+  history_words_days: null,
+  history_words_asked: false,
+};
+const asked = {
+  ...SETTINGS,
+  history_words_days: 90,
+  history_words_asked: true,
+};
+
+const openHistory = async (page: Page) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Dictation history" }).click();
+};
+
+let errors: string[];
+test.beforeEach(({ page }) => {
+  errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+});
+test.afterEach(() => {
+  expect(errors, "uncaught errors on the page").toEqual([]);
+});
+
+test("History asks once before it keeps words for longer", async ({ page }) => {
+  await installTauriMock(page, [], {
+    get_app_settings: notAsked,
+    get_history_entries: { entries, has_more: false },
+  });
+  await openHistory(page);
+  await page.getByRole("button", { name: "Keep words for 90 days" }).click();
+  await expect
+    .poll(() => argsOf(page, "set_history_words_days"))
+    .toEqual({ days: 90 });
+});
+
+test("saying no is remembered too", async ({ page }) => {
+  await installTauriMock(page, [], {
+    get_app_settings: notAsked,
+    get_history_entries: { entries, has_more: false },
+  });
+  await openHistory(page);
+  await page.getByRole("button", { name: "Leave it as it is" }).click();
+  await expect
+    .poll(() => argsOf(page, "set_history_words_days"))
+    .toEqual({ days: null });
+});
+
+test("a dictation without its recording keeps its words, and search finds it", async ({
+  page,
+}) => {
+  await installTauriMock(page, [], {
+    get_app_settings: asked,
+    get_history_entries: { entries, has_more: false },
+    search_history_entries: [entries[1]],
+  });
+  await openHistory(page);
+  await expect(page.getByText("Keep your words for longer?")).toHaveCount(0);
+  await expect(page.getByText("Book the room in Ōtaki")).toBeVisible();
+  await expect(
+    page.getByText("The recording has been deleted. The words are kept."),
+  ).toHaveCount(1);
+  await page.getByPlaceholder("Search your dictations").fill("otaki");
+  await expect(page.getByText("Send Mere the agenda")).toHaveCount(0);
+  await expect(page.getByText("Book the room in Ōtaki")).toBeVisible();
+});
+
+const left = { name: "note-1763600000000.wav", at: 1763600000000, seconds: 75 };
+const openNotes = async (page: Page) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+};
+const noteText = (page: Page) =>
+  page.evaluate(() => localStorage.getItem("korero.notes.v1") ?? "");
+
+test("a left-over dictation goes into the note before its recording is deleted", async ({
+  page,
+}) => {
+  await installTauriMock(page, [], {
+    note_recordings: [left],
+    note_retry_recording: "The figures are due on Friday",
+  });
+  await openNotes(page);
+  await page.getByRole("button", { name: "Add to this note" }).click();
+  await expect
+    .poll(() => argsOf(page, "note_delete_recording"))
+    .toEqual({ name: left.name });
+  expect(await noteText(page)).toContain("The figures are due on Friday");
+  await expect(
+    page.getByRole("button", { name: "Add to this note" }),
+  ).toHaveCount(0);
+});
+
+test("a recording stays when the note can't be saved", async ({ page }) => {
+  await installTauriMock(page, [], {
+    note_recordings: [left],
+    note_retry_recording: "The figures are due on Friday",
+  });
+  await page.addInitScript(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k: string, v: string) {
+      if (k === "korero.notes.v1") throw new Error("storage full");
+      set.call(this, k, v);
+    };
+  });
+  await openNotes(page);
+  await page.getByRole("button", { name: "Add to this note" }).click();
+  await expect.poll(() => invoked(page)).toContain("note_retry_recording");
+  await expect(
+    page.getByRole("button", { name: "Add to this note" }),
+  ).toBeEnabled();
+  expect(await invoked(page)).not.toContain("note_delete_recording");
+});
+
+test("a note dictation that fails is offered again", async ({ page }) => {
+  await installTauriMock(page, [], {
+    note_start_dictation: null,
+    note_stop_dictation: {
+      text: "",
+      recording: left.name,
+      error: "The model stopped",
+      mic_lost: false,
+    },
+    note_recordings: [left],
+  });
+  await openNotes(page);
+  await page.getByRole("button", { name: "Dictate", exact: true }).click();
+  await page.getByRole("button", { name: /^Stop/ }).click();
+  await expect(page.getByText("The recording is kept")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Add to this note" }),
+  ).toBeVisible();
+  expect(await invoked(page)).not.toContain("note_delete_recording");
+});
+
+/** Send the pill an event, as the Rust side does. */
+const tell = (page: Page, event: string, payload: unknown) =>
+  page.evaluate(
+    ({ event, payload }) => {
+      const w = window as unknown as Record<string, unknown> & {
+        __koreroCalls: { cmd: string; args: unknown }[];
+      };
+      for (const c of w.__koreroCalls) {
+        const a = c.args as { event?: string; handler?: number };
+        if (c.cmd === "plugin:event|listen" && a.event === event)
+          (w["_" + a.handler] as (e: unknown) => void)({
+            event,
+            id: 1,
+            payload,
+          });
+      }
+    },
+    { event, payload },
+  );
+
+test.describe("the pill", () => {
+  test.use({ viewport: { width: 336, height: 96 } });
+  test.beforeEach(async ({ page }) => {
+    await installTauriMock(page, []);
+    await page.goto("/src/overlay/index.html");
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.querySelector(".korero-overlay") !== null),
+      )
+      .toBe(true);
+    await expect.poll(() => invoked(page)).toContain("plugin:event|listen");
+    await page.waitForTimeout(200);
+  });
+
+  test("a cancelled dictation can be brought back", async ({ page }) => {
+    await tell(page, "show-overlay", "notice-cancelled");
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect.poll(() => invoked(page)).toContain("undo_cancel_dictation");
+  });
+
+  test("a stand-in microphone is named, hands-free too, and Stop stays", async ({
+    page,
+  }) => {
+    await tell(page, "show-overlay", "recording");
+    await tell(page, "overlay-microphone", "Microphone (Realtek Audio)");
+    await expect(page.getByText("Using Realtek Audio")).toBeVisible();
+    await tell(page, "show-overlay", "recording-latched");
+    await expect(page.getByText("Using Realtek Audio")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+    await expect(page.getByText("Locked on")).toBeVisible({ timeout: 8000 });
+  });
+
+  test("a microphone that didn't start is said, with a Fix", async ({
+    page,
+  }) => {
+    await tell(page, "show-overlay", "notice-no-start");
+    await expect(page.getByText("Microphone didn't start")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Fix" })).toBeVisible();
+  });
+});
