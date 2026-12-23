@@ -8,7 +8,7 @@ Quicker to start, lighter to run, and easier to read.
 
 **Dictation**
 
-- Kōrero opens the microphone before it changes the tray icon. Changing the icon waits on the window, which is busy just after Kōrero opens, so a dictation started then could begin listening late.
+- The microphone no longer waits for the voice detector. Making the detector can take seconds while the speech model loads, so a dictation started soon after Kōrero opened could begin listening late. Now the microphone opens at once, and the detector checks what it heard when it is ready.
 - The pill says _Starting…_ until the microphone's first sound arrives. Hands-free shows a live sound level beside "Hands-free" and the time (it said "Locked on"). _Getting ready…_ shows while the speech model loads, and a short tick with the word count shows when the words land.
 
 **History**
