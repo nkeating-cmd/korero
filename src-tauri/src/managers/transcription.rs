@@ -104,6 +104,28 @@ pub struct TranscriptionManager {
     loading_condvar: Arc<Condvar>,
 }
 
+/// Kōrero 1.60: New Zealand English is English to a model, and most lists say only "en".
+/// Compared unfolded, "en-NZ" was refused and the model guessed the language itself.
+fn model_takes_language(supported: &[String], chosen: &str) -> bool {
+    let engine = crate::audio_toolkit::fold_locale_for_engine(chosen);
+    supported.is_empty() || supported.iter().any(|l| l == chosen || l == engine)
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::model_takes_language;
+
+    #[test]
+    fn nz_english_is_english_to_a_model() {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(model_takes_language(&list(&["en", "fr"]), "en-NZ"));
+        assert!(!model_takes_language(&list(&["fr"]), "en-NZ"));
+        assert!(!model_takes_language(&list(&["en"]), "mi"));
+        assert!(model_takes_language(&list(&["zh-Hans"]), "zh-Hans"));
+        assert!(model_takes_language(&[], "en-NZ"));
+    }
+}
+
 impl TranscriptionManager {
     pub fn new(app_handle: &AppHandle, model_manager: Arc<ModelManager>) -> Result<Self> {
         let manager = Self {
@@ -654,10 +676,7 @@ impl TranscriptionManager {
                 .model_manager
                 .get_model_info(&settings.selected_model)
                 .map(|info| {
-                    info.supported_languages.is_empty()
-                        || info
-                            .supported_languages
-                            .contains(&settings.selected_language)
+                    model_takes_language(&info.supported_languages, &settings.selected_language)
                 })
                 .unwrap_or(true);
 
