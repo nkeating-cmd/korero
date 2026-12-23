@@ -2,6 +2,37 @@
 
 The full notes for each release are on the [Releases page](https://github.com/nkeating-cmd/korero/releases). This file lists what changed from 1.58 on.
 
+## 1.61.0 (not released yet)
+
+Quicker to start, lighter to run, and easier to read.
+
+**Dictation**
+
+- Kōrero opens the microphone before it changes the tray icon. Changing the icon waits on the window, which is busy just after Kōrero opens, so a dictation started then could begin listening late.
+- The pill says _Starting…_ until the microphone's first sound arrives. Hands-free shows a live sound level beside "Hands-free" and the time (it said "Locked on"). _Getting ready…_ shows while the speech model loads, and a short tick with the word count shows when the words land.
+
+**History**
+
+- Dictations are grouped under Today, Yesterday and their dates, with the words first and the time beside them. The actions show when you point at a dictation or tab to it, and a new _Play_ button plays its recording. About twelve fit on a screen, where four or five did.
+
+**Notes**
+
+- A note's controls fit on one line: _Dictate_ (clean-up is in its menu), _Process note_, _Teach a correction_, _Copy_ and _Note settings_, which holds the speech model, prompt and AI model. The note starts higher on the page.
+
+**Speech models**
+
+- The advice names a model for everyday English and one for te reo Māori, from the models offered, with _Use_ or _Download_ beside each. It no longer calls Parakeet V3 the default.
+
+**Meetings**
+
+- _Quit anyway_ during a meeting finishes the recording files first, so their last seconds are kept.
+
+**Lighter**
+
+- Interface languages other than English load when you choose one, and Meetings, Audio briefs and Speech models load when first opened. The code every window loads is less than half its old size.
+- The sound meter runs only while recording, at most 30 times a second, and goes to the pill alone.
+- No graphics card check at start-up, and the microphone and speaker lists are read without holding up the window.
+
 ## 1.60.0 (24 Dec 2026)
 
 Your words stay yours: easier to get back, and harder to lose by accident.
