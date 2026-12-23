@@ -773,11 +773,11 @@ impl ShortcutAction for TranscribeAction {
         });
 
         let binding_id = binding_id.to_string();
-        // Kōrero 1.61 (B-160-05): the pill first, then the microphone, then the tray.
-        // Showing the pill does not wait on the window thread, but changing the tray
-        // icon and menu does, once for each menu item. Just after Kōrero opens that
-        // thread is busy, and the microphone used to wait behind it, so the first
-        // words were lost. The pill says "Starting…" until the first sound arrives.
+        // Kōrero 1.61: the pill first, then the microphone, then the tray. Changing
+        // the tray icon and menu waits on the window thread, which can be busy just
+        // after Kōrero opens; showing the pill doesn't. (The late first dictation,
+        // B-160-05, was the voice detector, not the tray: see `VadSlot`.) The pill
+        // says "Starting…" until the first sound arrives.
         show_recording_overlay(app);
 
         // Get the microphone mode to determine audio feedback timing
