@@ -286,7 +286,48 @@ test.describe("the pill", () => {
     await tell(page, "show-overlay", "recording-latched");
     await expect(page.getByText("Using Realtek Audio")).toBeVisible();
     await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
-    await expect(page.getByText("Locked on")).toBeVisible({ timeout: 8000 });
+    // 1.61: "Hands-free" (it was "Locked on"), once the microphone sends sound.
+    await tell(page, "mic-level", Array(16).fill(0.4));
+    await expect(page.getByText("Hands-free")).toBeVisible({ timeout: 8000 });
+  });
+
+  test("it says Starting until the microphone sends sound (1.61)", async ({
+    page,
+  }) => {
+    await tell(page, "show-overlay", "recording");
+    await expect(page.getByText("Starting")).toBeVisible();
+    await expect(page.locator(".bar")).toHaveCount(0);
+    await tell(page, "mic-level", Array(16).fill(0.4));
+    await expect(page.getByText("Starting")).toBeHidden();
+    await expect(page.locator(".bar")).toHaveCount(9);
+    // Going hands-free keeps the sound level, beside the clock.
+    await tell(page, "show-overlay", "recording-latched");
+    await expect(page.getByText("Hands-free")).toBeVisible();
+    await expect(page.locator(".bar")).toHaveCount(5);
+    // The next dictation starts at Starting again.
+    await tell(page, "hide-overlay", null);
+    await tell(page, "show-overlay", "recording-latched");
+    await expect(page.getByText("Starting")).toBeVisible();
+  });
+
+  test("it says Getting ready while the speech model loads (1.61)", async ({
+    page,
+  }) => {
+    await tell(page, "overlay-model-loading", true);
+    await tell(page, "show-overlay", "transcribing");
+    await expect(page.getByText("Getting ready")).toBeVisible();
+    await tell(page, "model-state-changed", {
+      event_type: "loading_completed",
+    });
+    await expect(page.getByText("Transcribing")).toBeVisible();
+  });
+
+  test("a tick says how many words went in (1.61)", async ({ page }) => {
+    await tell(page, "overlay-words", 42);
+    await tell(page, "show-overlay", "done");
+    await expect(page.getByRole("status")).toHaveText("42 words");
+    await tell(page, "overlay-words", 1);
+    await expect(page.getByRole("status")).toHaveText("1 word");
   });
 
   test("a microphone that didn't start is said, with a Fix", async ({

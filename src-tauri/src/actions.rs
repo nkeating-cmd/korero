@@ -1109,6 +1109,8 @@ impl TranscribeAction {
                                 let ah_clone = ah.clone();
                                 let paste_time = Instant::now();
                                 let final_text = processed.final_text;
+                                // Kōrero 1.61: for the tick on the pill once they are in.
+                                let words = final_text.split_whitespace().count();
                                 // Kōrero 1.42: kept so a failed paste never loses the words.
                                 let fallback_text = final_text.clone();
                                 ah.run_on_main_thread(move || {
@@ -1122,7 +1124,7 @@ impl TranscribeAction {
                                                 Some((kind, ms)) => {
                                                     utils::show_overlay_notice(&ah_clone, kind, ms)
                                                 }
-                                                None => utils::hide_recording_overlay(&ah_clone),
+                                                None => utils::show_overlay_done(&ah_clone, words),
                                             }
                                         }
                                         Err(e) => {

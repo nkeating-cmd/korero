@@ -416,8 +416,27 @@ pub fn show_recording_overlay(app_handle: &AppHandle) {
 }
 
 /// Shows the transcribing overlay window
+///
+/// Kōrero 1.61: says whether the speech model is still loading first, so the
+/// pill can say "Getting ready…" for that wait (up to 15 s on Legion) rather
+/// than "Transcribing…". The pill changes over when the model has loaded.
 pub fn show_transcribing_overlay(app_handle: &AppHandle) {
+    let loading = app_handle
+        .try_state::<std::sync::Arc<crate::managers::transcription::TranscriptionManager>>()
+        .is_some_and(|tm| !tm.is_model_loaded());
+    let _ = app_handle.emit_to("recording_overlay", "overlay-model-loading", loading);
     show_overlay_state(app_handle, "transcribing");
+}
+
+/// Kōrero 1.61: how long the pill shows the tick after the words are in.
+pub const DONE_MS: u64 = 900;
+
+/// Kōrero 1.61: the words are in. A tick and the word count for under a second,
+/// then the pill hides itself. The pill never takes the focus, so this cannot
+/// take it from the window the words went into.
+pub fn show_overlay_done(app_handle: &AppHandle, words: usize) {
+    let _ = app_handle.emit_to("recording_overlay", "overlay-words", words);
+    show_overlay_notice(app_handle, "done", DONE_MS);
 }
 
 /// Shows the processing overlay window.
