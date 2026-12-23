@@ -141,16 +141,29 @@ const WORTH_UNDOING: usize = WHISPER_SAMPLE_RATE / 2;
 struct HeldDictation {
     /// Goes up each time, so an old timer can't drop a newer dictation.
     id: u64,
-    held: Option<(String, Vec<f32>)>,
+    held: Option<Cancelled>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Cancelled {
+    /// The shortcut it was started by.
+    pub binding_id: String,
+    pub samples: Vec<f32>,
+    /// Where its words were going.
+    pub window: Option<isize>,
 }
 
 impl HeldDictation {
     /// Keep it if it can be brought back. Returns the id its timer drops.
-    fn keep(&mut self, binding_id: &str, samples: Vec<f32>) -> Option<u64> {
+    fn keep(&mut self, binding_id: &str, samples: Vec<f32>, window: Option<isize>) -> Option<u64> {
         self.id += 1;
         self.held = (crate::transcription_coordinator::is_transcribe_binding(binding_id)
             && samples.len() >= WORTH_UNDOING)
-            .then(|| (binding_id.to_string(), samples));
+            .then(|| Cancelled {
+                binding_id: binding_id.to_string(),
+                samples,
+                window,
+            });
         self.held.is_some().then_some(self.id)
     }
 
@@ -224,6 +237,8 @@ pub struct AudioRecordingManager {
     /// The microphone went away during the recording that just stopped.
     lost_mid_recording: Arc<AtomicBool>,
     held: Arc<Mutex<HeldDictation>>,
+    /// The window the person was in when this recording started.
+    started_in: Arc<Mutex<Option<isize>>>,
     stand_in: Arc<Mutex<Option<String>>>,
 }
 
@@ -266,6 +281,7 @@ impl AudioRecordingManager {
             close_generation: Arc::new(AtomicU64::new(0)),
             lost_mid_recording: Arc::new(AtomicBool::new(false)),
             held: Arc::new(Mutex::new(HeldDictation::default())),
+            started_in: Arc::new(Mutex::new(None)),
             stand_in: Arc::new(Mutex::new(None)),
         };
 
@@ -533,6 +549,7 @@ impl AudioRecordingManager {
         if let RecordingState::Idle = *state {
             // Moving on: a cancelled dictation can no longer be brought back.
             self.held.lock().unwrap().held = None;
+            *self.started_in.lock().unwrap() = crate::window_info::typing_window();
             self.lost_mid_recording.store(false, Ordering::SeqCst);
             // Kōrero 1.59 (N2): a stream whose device went away still counts as
             // open. Close it, so it is opened again (always-on included).
@@ -639,12 +656,14 @@ impl AudioRecordingManager {
         let Some(binding_id) = self.state.claim_cancel() else {
             return false;
         };
+        // Cancelled from the tray menu, the person's own window no longer has the keyboard.
+        let window = crate::window_info::typing_window().or(*self.started_in.lock().unwrap());
         let samples = self.collect_and_release();
         // Kōrero 1.60: only a finished dictation used to do this, so with an always-on
         // microphone the computer stayed muted until the next one.
         self.remove_mute();
 
-        let Some(id) = self.held.lock().unwrap().keep(&binding_id, samples) else {
+        let Some(id) = self.held.lock().unwrap().keep(&binding_id, samples, window) else {
             return false;
         };
         let held = Arc::clone(&self.held);
@@ -661,8 +680,8 @@ impl AudioRecordingManager {
         true
     }
 
-    /// The dictation that was just cancelled, with the shortcut it was started by.
-    pub fn take_cancelled(&self) -> Option<(String, Vec<f32>)> {
+    /// The dictation that was just cancelled.
+    pub fn take_cancelled(&self) -> Option<Cancelled> {
         self.held.lock().unwrap().held.take()
     }
 
@@ -689,25 +708,29 @@ mod tests {
     fn a_cancelled_dictation_comes_back_whole() {
         let mut h = HeldDictation::default();
         let speech = vec![0.25; WHISPER_SAMPLE_RATE * 3];
-        assert!(h.keep("transcribe_alt", speech.clone()).is_some());
-        assert_eq!(h.held.take(), Some(("transcribe_alt".to_string(), speech)));
+        assert!(h.keep("transcribe_alt", speech.clone(), Some(7)).is_some());
+        assert_eq!(h.held.take(), Some(Cancelled {
+            binding_id: "transcribe_alt".to_string(),
+            samples: speech,
+            window: Some(7),
+        }));
     }
 
     /// Undo pastes at the cursor. A note's words belong in the note.
     #[test]
     fn a_note_or_a_slip_is_not_offered_back() {
         let mut h = HeldDictation::default();
-        assert_eq!(h.keep("korero_note_dictation", vec![0.1; 99_999]), None);
+        assert_eq!(h.keep("korero_note_dictation", vec![0.1; 99_999], None), None);
         assert!(h.held.is_none());
-        assert_eq!(h.keep("transcribe", vec![0.1; 100]), None);
+        assert_eq!(h.keep("transcribe", vec![0.1; 100], None), None);
         assert!(h.held.is_none());
     }
 
     #[test]
     fn an_old_timer_does_not_drop_a_newer_dictation() {
         let mut h = HeldDictation::default();
-        let first = h.keep("transcribe", vec![0.1; 20_000]).unwrap();
-        let second = h.keep("transcribe", vec![0.2; 20_000]).unwrap();
+        let first = h.keep("transcribe", vec![0.1; 20_000], None).unwrap();
+        let second = h.keep("transcribe", vec![0.2; 20_000], None).unwrap();
         assert!(!h.drop_if(first));
         assert!(h.held.is_some());
         assert!(h.drop_if(second));

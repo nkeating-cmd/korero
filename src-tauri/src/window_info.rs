@@ -66,6 +66,52 @@ pub fn active_window_title() -> Option<String> {
     }
 }
 
+/// Kōrero 1.60: the window the person is typing in. `None` when that is only the
+/// invisible window behind Kōrero's tray menu, which has the keyboard once an item is
+/// clicked.
+pub fn typing_window() -> Option<isize> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        foreground_window().filter(|w| unsafe { IsWindowVisible(*w as _) } != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Kōrero 1.60: give the keyboard back to `window`, after a click in the tray menu.
+/// False when it has gone, is minimised or Windows won't: nothing may be pasted then.
+pub fn return_to(window: Option<isize>) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, SetForegroundWindow};
+        let Some(w) = window else {
+            return false;
+        };
+        unsafe {
+            if IsWindow(w as _) == 0 || IsIconic(w as _) != 0 {
+                return false;
+            }
+            SetForegroundWindow(w as _);
+        }
+        // The change of window is not immediate.
+        for _ in 0..50 {
+            if foreground_window() == window {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        true
+    }
+}
+
 /// Kōrero 1.59: which window has the keyboard, to tell whether the person has moved on
 /// since they dictated. An opaque number; `None` when unknown.
 pub fn foreground_window() -> Option<isize> {

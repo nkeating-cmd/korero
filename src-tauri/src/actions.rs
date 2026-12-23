@@ -94,7 +94,8 @@ pub trait ShortcutAction: Send + Sync {
     fn start(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
     fn stop(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
     /// Kōrero 1.60: carry on with a dictation that was cancelled.
-    fn undo_cancel(&self, _app: &AppHandle, _binding_id: &str, _samples: Vec<f32>) {}
+    /// Without `can_paste` the words are left on the clipboard.
+    fn undo_cancel(&self, _app: &AppHandle, _id: &str, _samples: Vec<f32>, _can_paste: bool) {}
 }
 
 // Transcribe Action
@@ -723,7 +724,7 @@ enum Speech {
     /// The recording that is being stopped now.
     Recorder,
     /// Kōrero 1.60: one that was cancelled, and is being brought back.
-    Held(Vec<f32>),
+    Held { samples: Vec<f32>, can_paste: bool },
 }
 
 impl ShortcutAction for TranscribeAction {
@@ -873,11 +874,11 @@ impl ShortcutAction for TranscribeAction {
         self.finish(app, binding_id, Speech::Recorder);
     }
 
-    fn undo_cancel(&self, app: &AppHandle, binding_id: &str, samples: Vec<f32>) {
+    fn undo_cancel(&self, app: &AppHandle, binding_id: &str, samples: Vec<f32>, can_paste: bool) {
         info!("Bringing back the cancelled dictation");
         // Cancelling may have unloaded the model.
         app.state::<Arc<TranscriptionManager>>().initiate_model_load();
-        self.finish(app, binding_id, Speech::Held(samples));
+        self.finish(app, binding_id, Speech::Held { samples, can_paste });
     }
 }
 
@@ -907,6 +908,7 @@ impl TranscribeAction {
         // rebuild leaves the speech engine to this dictation.
         let waiting = crate::managers::engine_slot::PersonWaiting::new();
         let window = crate::window_info::foreground_window();
+        let can_paste = !matches!(speech, Speech::Held { can_paste: false, .. });
         let cancels = utils::cancel_count();
         let cancelled = move || utils::cancel_count() != cancels;
 
@@ -922,7 +924,7 @@ impl TranscribeAction {
                 Speech::Recorder => rm
                     .stop_recording(&binding_id)
                     .map(|samples| (samples, rm.take_microphone_lost())),
-                Speech::Held(samples) => Some((samples, false)),
+                Speech::Held { samples, .. } => Some((samples, false)),
             };
             if let Some((samples, mic_lost)) = speech {
                 debug!(
@@ -1048,18 +1050,20 @@ impl TranscribeAction {
                                 let (kind, ms) = no_words_notice(mic_lost);
                                 utils::show_overlay_notice(&ah, kind, ms);
                                 change_tray_icon(&ah, TrayIconState::Idle);
-                            } else if moved_on(
-                                stop_time.elapsed(),
-                                window,
-                                crate::window_info::foreground_window(),
-                            ) {
+                            } else if !can_paste
+                                || moved_on(
+                                    stop_time.elapsed(),
+                                    window,
+                                    crate::window_info::foreground_window(),
+                                )
+                            {
                                 // Never pasted from here on, even if the copy fails. On the
                                 // main thread, so it can't land in the middle of a paste.
                                 let (ah2, text) = (ah.clone(), processed.final_text);
                                 let in_history = entry_id.is_some();
                                 let run = ah.run_on_main_thread(move || {
                                     let copied = crate::clipboard::leave_late_words(&ah2, &text);
-                                    info!("Dictation was ready late and the window had changed: {copied:?}");
+                                    info!("Dictation not pasted, its window had changed (late or undone): {copied:?}");
                                     let (kind, ms) = late_notice(copied.is_ok(), in_history);
                                     utils::show_overlay_notice(&ah2, kind, ms);
                                     change_tray_icon(&ah2, TrayIconState::Idle);

@@ -54,7 +54,9 @@ enum Command {
     MicrophoneLost,
     ProcessingFinished,
     /// Kōrero 1.60: bring back the dictation that was just cancelled.
-    UndoCancel,
+    UndoCancel {
+        from_tray: bool,
+    },
 }
 
 /// Pipeline lifecycle, owned exclusively by the coordinator thread.
@@ -230,11 +232,11 @@ impl TranscriptionCoordinator {
                             }
                         }
 
-                        Some(Command::UndoCancel) => {
+                        Some(Command::UndoCancel { from_tray }) => {
                             // Not while another dictation is being recorded: starting one
                             // gives up the cancelled one.
                             if matches!(stage, Stage::Idle | Stage::Processing) {
-                                undo_cancel(&app, &mut stage);
+                                undo_cancel(&app, &mut stage, from_tray);
                             }
                         }
 
@@ -309,9 +311,10 @@ impl TranscriptionCoordinator {
         }
     }
 
-    /// Kōrero 1.60: Undo, on the pill or in the tray menu.
-    pub fn notify_undo_cancel(&self) {
-        if self.tx.send(Command::UndoCancel).is_err() {
+    /// Kōrero 1.60: Undo, on the pill or in the tray menu. The menu takes the keyboard
+    /// away from the window the words belong in; the pill doesn't.
+    pub fn notify_undo_cancel(&self, from_tray: bool) {
+        if self.tx.send(Command::UndoCancel { from_tray }).is_err() {
             warn!("Transcription coordinator channel closed");
         }
     }
@@ -343,7 +346,7 @@ pub fn finish_active_recording(app: AppHandle) -> Result<(), String> {
 #[specta::specta]
 pub fn undo_cancel_dictation(app: AppHandle) -> Result<(), String> {
     if let Some(c) = app.try_state::<TranscriptionCoordinator>() {
-        c.notify_undo_cancel();
+        c.notify_undo_cancel(false);
     }
     Ok(())
 }
@@ -443,19 +446,23 @@ fn stop(app: &AppHandle, stage: &mut Stage, binding_id: &str, hotkey_string: &st
     *stage = Stage::Processing;
 }
 
-fn undo_cancel(app: &AppHandle, stage: &mut Stage) {
-    let Some((binding_id, samples)) = app
+fn undo_cancel(app: &AppHandle, stage: &mut Stage, from_tray: bool) {
+    let Some(cancelled) = app
         .try_state::<Arc<AudioRecordingManager>>()
         .and_then(|a| a.take_cancelled())
     else {
         debug!("Nothing to undo");
         return;
     };
-    let Some(action) = ACTION_MAP.get(&binding_id) else {
-        warn!("No action in ACTION_MAP for '{binding_id}'");
+    let Some(action) = ACTION_MAP.get(&cancelled.binding_id) else {
+        warn!("No action in ACTION_MAP for '{}'", cancelled.binding_id);
         return;
     };
-    action.undo_cancel(app, &binding_id, samples);
+    let can_paste = !from_tray || crate::window_info::return_to(cancelled.window);
+    if !can_paste {
+        debug!("The window of the cancelled dictation can't be returned to");
+    }
+    action.undo_cancel(app, &cancelled.binding_id, cancelled.samples, can_paste);
     *stage = Stage::Processing;
 }
 
