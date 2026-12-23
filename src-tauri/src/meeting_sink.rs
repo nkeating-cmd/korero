@@ -921,7 +921,9 @@ impl Sides {
         Ok(self.note(side, name, reason))
     }
 
-    #[cfg(test)]
+    /// Stop both sides and finish their WAVs, so each header counts every
+    /// sample written. Quit anyway (1.61, B-160-06) uses this; before, the
+    /// header only caught up at the 5-second flush, hiding the last seconds.
     pub(crate) fn stop(
         self,
     ) -> (
@@ -1287,6 +1289,33 @@ pub(crate) mod tests {
         assert!(
             speech_ms.abs_diff(5_000) <= 60,
             "the call's speech is stamped at {speech_ms} ms"
+        );
+    }
+
+    #[test]
+    fn quit_anyway_finishes_the_file_so_its_last_seconds_are_kept() {
+        // B-160-06: a WAV's header caught up only at each 5-second flush, so a
+        // meeting left open at Quit anyway read as up to 5 s shorter than it was.
+        let rig = Rig::new();
+        let mic = FakeDevice::new("mic", 48_000, 1, 0.1);
+        rig.opener.add(&mic);
+        let you = rig.side(Side::You, "quit-you", want(&mic), None);
+        rig.run(7_000, &[&mic], &[&you]);
+        let path = you.path().clone();
+        let before = hound::WavReader::open(&path).unwrap().len() as usize;
+        assert!(
+            before <= 5_500 * MS,
+            "the open file's header already counted {before} samples"
+        );
+
+        let sides = Sides::new(you, None, rig.rec.clone(), Arc::new(SwapCounts::default()));
+        let (you, others) = sides.stop();
+        you.unwrap();
+        assert!(others.is_none());
+        let after = read_wav(&path).len();
+        assert!(
+            after.abs_diff(7_000 * MS) <= TOL,
+            "the finished file holds {after} samples"
         );
     }
 

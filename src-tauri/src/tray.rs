@@ -87,6 +87,9 @@ pub fn get_icon_path(theme: AppTheme, state: TrayIconState) -> &'static str {
     }
 }
 
+/// The longest Quit anyway waits for a meeting's files to finish (1.61).
+const QUIT_FINISH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Kōrero 1.60: Quit in the tray menu. During a meeting it asks first, because the
 /// meeting ends there. Only here: when Windows shuts down, nothing may stand in the way.
 pub fn quit(app: &AppHandle) {
@@ -115,7 +118,20 @@ pub fn quit(app: &AppHandle) {
         .show(move |quit| {
             ASKING.store(false, Ordering::SeqCst);
             if quit {
-                handle.exit(0);
+                // 1.61 (B-160-06): finish the meeting's files first, so their last
+                // seconds are kept, but never wait longer than QUIT_FINISH_LIMIT.
+                std::thread::spawn(move || {
+                    let (done_tx, done_rx) = std::sync::mpsc::channel();
+                    let app = handle.clone();
+                    std::thread::spawn(move || {
+                        crate::meeting::finish_files_for_quit(&app);
+                        let _ = done_tx.send(());
+                    });
+                    if done_rx.recv_timeout(QUIT_FINISH_LIMIT).is_err() {
+                        log::warn!("Quit: the meeting's files took too long to finish");
+                    }
+                    handle.exit(0);
+                });
             }
         });
 }
