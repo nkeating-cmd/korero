@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { Suspense, useEffect, useState, useRef } from "react";
 import { toast, Toaster } from "sonner";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
@@ -20,7 +20,11 @@ import "./styles/appearance.css";
 import { useAppearance } from "./lib/appearance";
 import AccessibilityPermissions from "./components/AccessibilityPermissions";
 import Onboarding, { AccessibilityOnboarding } from "./components/onboarding";
-import { Sidebar, SECTIONS_CONFIG } from "./components/Sidebar";
+import {
+  Sidebar,
+  SECTIONS_CONFIG,
+  preloadPages,
+} from "./components/Sidebar";
 import { TopBar } from "./components/shell/TopBar";
 import { ActivityPanel } from "./components/shell/ActivityPanel";
 import { CommandPalette } from "./components/shell/CommandPalette";
@@ -69,11 +73,18 @@ const PAGE_INTRO: Partial<Record<Section, { title: string; intro: string }>> = {
 const renderSection = (section: Section) => {
   const cfg = SECTIONS_CONFIG[section] ?? SECTIONS_CONFIG.home;
   const Page = cfg.component;
-  if (OWN_FRAME.includes(section)) return <Page />;
+  // Kōrero 1.61: some pages load when first opened; they are local files, so
+  // this shows nothing for the few milliseconds that takes.
+  const page = (
+    <Suspense fallback={null}>
+      <Page />
+    </Suspense>
+  );
+  if (OWN_FRAME.includes(section)) return page;
   if (OWN_HEADER.includes(section)) {
     return (
       <div className="kx-page">
-        <Page />
+        {page}
       </div>
     );
   }
@@ -86,7 +97,7 @@ const renderSection = (section: Section) => {
           <p className="kx-meta">{intro.intro}</p>
         </header>
       )}
-      <Page />
+      {page}
     </div>
   );
 };
@@ -118,6 +129,21 @@ function App() {
   // (signature-verified, fork-repo endpoint only) and restarts. If the
   // install path fails for any reason — portable build, blocked installer,
   // signature mismatch — fall back to opening the release page.
+  // Kōrero 1.61: once the window is up and the app is idle, fetch the pages
+  // that load on demand, so opening one later is instant.
+  useEffect(() => {
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (w.requestIdleCallback) {
+      const id = w.requestIdleCallback(preloadPages, { timeout: 10000 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(preloadPages, 5000);
+    return () => window.clearTimeout(id);
+  }, []);
+
   useEffect(() => {
     const un = listen<{ version: string; url: string }>(
       "korero://update-available",

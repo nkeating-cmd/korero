@@ -23,12 +23,8 @@ import {
   AdvancedSettings,
   HistorySettings,
   DebugSettings,
-  PostProcessingSettings,
-  ModelsSettings,
 } from "./settings";
 import { NotesSettings } from "./settings/notes/NotesSettings";
-import { MeetingsSettings } from "./settings/meetings/MeetingsSettings";
-import { AudioBriefSettings } from "./settings/audiobrief/AudioBriefSettings";
 import { TodayPage } from "./today/TodayPage";
 import { AppearanceSettings } from "./settings/appearance/AppearanceSettings";
 import { HelpAndAbout } from "./settings/help/HelpAndAbout";
@@ -36,6 +32,33 @@ import { InUsePanel } from "./shell/InUsePanel";
 import { useSettings } from "../hooks/useSettings";
 import { useNav, type Section } from "../stores/navStore";
 import { useRecorder } from "../stores/recorderStore";
+
+// Kōrero 1.61: the heavier pages load when first opened, or when the app is
+// idle after start-up (see `preloadPages`), instead of with the window.
+const pages = {
+  meetings: () => import("./settings/meetings/MeetingsSettings"),
+  audiobrief: () => import("./settings/audiobrief/AudioBriefSettings"),
+  models: () => import("./settings/models/ModelsSettings"),
+  postprocessing: () =>
+    import("./settings/post-processing/PostProcessingSettings"),
+};
+const MeetingsSettings = React.lazy(() =>
+  pages.meetings().then((m) => ({ default: m.MeetingsSettings })),
+);
+const AudioBriefSettings = React.lazy(() =>
+  pages.audiobrief().then((m) => ({ default: m.AudioBriefSettings })),
+);
+const ModelsSettings = React.lazy(() =>
+  pages.models().then((m) => ({ default: m.ModelsSettings })),
+);
+const PostProcessingSettings = React.lazy(() =>
+  pages.postprocessing().then((m) => ({ default: m.PostProcessingSettings })),
+);
+
+/** Kōrero 1.61: fetch the pages that load on demand, so the first open is instant. */
+export const preloadPages = () => {
+  for (const load of Object.values(pages)) void load().catch(() => {});
+};
 
 /**
  * Kōrero 1.42 sidebar: grouped by what you are doing — capture, look back,
