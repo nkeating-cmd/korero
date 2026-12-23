@@ -20,6 +20,9 @@ ignore = [
     # gtk-layer-shell(-sys): Linux overlay only, unmaintained bindings.
     "RUSTSEC-2024-0422",
     "RUSTSEC-2024-0423",
+    # tao 0.35.3 (unsound): opening an X11 display on Linux and the BSDs; Windows is
+    # not affected. Fixed in 0.37.2. Clears when tauri-runtime-wry moves to it.
+    "RUSTSEC-2026-0717",
     # rand 0.7.3 (unsound): build-time only, phf_codegen 0.8 generating static
     # tables; never sees runtime input.
     "RUSTSEC-2026-0097",
