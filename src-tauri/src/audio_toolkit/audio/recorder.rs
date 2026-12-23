@@ -19,6 +19,20 @@ use crate::audio_toolkit::{
     VoiceActivityDetector,
 };
 
+/// Kōrero 1.61: the pill is sent at most this many sound levels a second.
+const LEVELS_PER_SECOND: u64 = 30;
+/// Kōrero 1.61: a first sound later than this after Start is logged.
+const SLOW_FIRST_SOUND: Duration = Duration::from_millis(300);
+
+/// Kōrero 1.61: whether to work out and send a sound level now. Only while
+/// recording, and no more often than `LEVELS_PER_SECOND`.
+fn level_due(recording: bool, last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    recording
+        && last.is_none_or(|t| {
+            now.saturating_duration_since(t) >= Duration::from_millis(1000 / LEVELS_PER_SECOND)
+        })
+}
+
 enum Cmd {
     Start,
     Stop(mpsc::Sender<Vec<f32>>),
@@ -457,6 +471,10 @@ fn run_consumer(
 
     let mut processed_samples = Vec::<f32>::new();
     let mut recording = false;
+    // Kōrero 1.61: when this dictation started, until its first sound arrives.
+    let mut started_at: Option<std::time::Instant> = None;
+    // Kōrero 1.61: when the pill was last sent a sound level.
+    let mut last_level: Option<std::time::Instant> = None;
 
     // korero-denoise-init: optional RNNoise denoiser, 48 kHz capture only.
     let mut denoiser = if in_sample_rate == crate::denoise::REQUIRED_SAMPLE_RATE {
@@ -522,10 +540,27 @@ fn run_consumer(
         };
 
         if let Some(raw) = raw {
+            if recording {
+                if let Some(at) = started_at.take() {
+                    let waited = at.elapsed();
+                    if waited >= SLOW_FIRST_SOUND {
+                        log::info!(
+                            "First sound from the microphone {} ms after the dictation started",
+                            waited.as_millis()
+                        );
+                    }
+                }
+            }
             // ---------- spectrum processing ---------------------------------- //
-            if let Some(buckets) = visualizer.feed(&raw) {
-                if let Some(cb) = &level_cb {
-                    cb(buckets);
+            // Kōrero 1.61: only the pill shows these, and only while recording. They
+            // used to be worked out for every buffer (50 to 100 a second) whenever the
+            // microphone was open, including the 30 s it stays open after a dictation.
+            if level_due(recording, last_level, std::time::Instant::now()) {
+                if let Some(buckets) = visualizer.feed(&raw) {
+                    last_level = Some(std::time::Instant::now());
+                    if let Some(cb) = &level_cb {
+                        cb(buckets);
+                    }
                 }
             }
 
@@ -560,6 +595,8 @@ fn run_consumer(
                     stop_flag.store(false, Ordering::Relaxed);
                     processed_samples.clear();
                     recording = true;
+                    started_at = Some(std::time::Instant::now());
+                    last_level = None;
                     visualizer.reset();
                     if let Some(v) = &vad {
                         v.lock().unwrap().reset();
@@ -573,6 +610,7 @@ fn run_consumer(
                 }
                 Cmd::Stop(reply_tx) => {
                     recording = false;
+                    started_at = None;
                     stop_flag.store(true, Ordering::Relaxed);
 
                     // Drain all remaining audio until the producer confirms end-of-stream.
@@ -744,5 +782,25 @@ mod lost_microphone_tests {
         drop(r.audio);
         drop(r.cmd);
         r.worker.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn levels_go_to_the_pill_only_while_recording_and_at_most_thirty_a_second() {
+        let t0 = Instant::now();
+        assert!(
+            !level_due(false, None, t0),
+            "not recording: nothing to show"
+        );
+        assert!(level_due(true, None, t0), "the first one goes at once");
+        assert!(!level_due(true, Some(t0), t0 + Duration::from_millis(10)));
+        assert!(!level_due(true, Some(t0), t0 + Duration::from_millis(32)));
+        assert!(level_due(true, Some(t0), t0 + Duration::from_millis(34)));
+        assert!(!level_due(false, Some(t0), t0 + Duration::from_secs(1)));
     }
 }
