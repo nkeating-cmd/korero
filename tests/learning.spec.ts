@@ -23,6 +23,7 @@ const entry = {
   post_process_prompt: null,
   post_process_requested: false,
   post_process_failure: null,
+  has_audio: true,
 };
 const fixed = "Working with Fire and Emergency on the plan";
 const pair = {

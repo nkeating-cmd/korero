@@ -250,6 +250,7 @@ const h = (id: number, mins: number, raw: string, clean: string | null) => ({
   post_process_prompt: clean ? "Clean transcript" : null,
   post_process_requested: !!clean,
   post_process_failure: null,
+  has_audio: true,
 });
 export const extra = {
   get_app_settings: settings,

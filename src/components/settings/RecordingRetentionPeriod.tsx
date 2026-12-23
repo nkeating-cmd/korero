@@ -15,8 +15,13 @@ export const RecordingRetentionPeriodSelector: React.FC<RecordingRetentionPeriod
     const { t } = useTranslation();
     const { getSetting, updateSetting, isUpdating } = useSettings();
 
-    const selectedRetentionPeriod =
-      getSetting("recording_retention_period") || "never";
+    // Kōrero 1.60: saved as "days_3" but chosen as "days3", so after a restart the
+    // menu showed nothing for the three timed choices.
+    const saved = getSetting("recording_retention_period") || "never";
+    const selectedRetentionPeriod = saved.replace(
+      /^(days|weeks|months)_/,
+      "$1",
+    );
     const historyLimit = getSetting("history_limit") || 5;
 
     const handleRetentionPeriodSelect = async (period: string) => {

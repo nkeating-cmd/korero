@@ -22,6 +22,7 @@ const entry = {
   post_process_prompt: null,
   post_process_requested: false,
   post_process_failure: null,
+  has_audio: true,
 };
 
 test.describe("Known addresses", () => {

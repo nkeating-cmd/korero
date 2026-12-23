@@ -150,6 +150,54 @@ pub async fn update_history_limit(
     Ok(())
 }
 
+/// Kōrero 1.60: search every dictation in History, not only the ones on screen.
+#[tauri::command]
+#[specta::specta]
+pub async fn search_history_entries(
+    caller: tauri::Window,
+    history_manager: State<'_, Arc<HistoryManager>>,
+    query: String,
+) -> Result<Vec<crate::managers::history::HistoryEntry>, String> {
+    crate::commands::require_main_window(&caller)?;
+    history_manager
+        .search_entries(&query, 200)
+        .map_err(|e| e.to_string())
+}
+
+/// Kōrero 1.60: how many days words stay in History after their recording has gone
+/// (0 is for good), or `None` to delete both together as before 1.60.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_history_words_days(
+    caller: tauri::Window,
+    app: AppHandle,
+    history_manager: State<'_, Arc<HistoryManager>>,
+    days: Option<u32>,
+) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
+    let mut settings = crate::settings::get_settings(&app);
+    keep_words(&mut settings, days);
+    crate::settings::write_settings(&app, settings);
+    history_manager
+        .cleanup_old_entries()
+        .map_err(|e| e.to_string())
+}
+
+fn keep_words(settings: &mut crate::settings::AppSettings, days: Option<u32>) {
+    use crate::settings::{default_history_limit, RecordingRetentionPeriod, NEW_HISTORY_LIMIT};
+    // The first yes also brings the old default of 5 recordings up to the new one. A
+    // number the person has chosen since stays.
+    if !settings.history_words_asked
+        && days.is_some()
+        && settings.recording_retention_period == RecordingRetentionPeriod::PreserveLimit
+        && settings.history_limit == default_history_limit()
+    {
+        settings.history_limit = NEW_HISTORY_LIMIT;
+    }
+    settings.history_words_days = days;
+    settings.history_words_asked = true;
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn update_recording_retention_period(
@@ -358,5 +406,58 @@ mod tidy_reo_tests {
         ] {
             assert!(!is_loopback_url(u), "{u} must not count as loopback");
         }
+    }
+}
+
+#[cfg(test)]
+mod keep_words_tests {
+    use super::keep_words;
+    use crate::settings::{get_default_settings, AppSettings, HISTORY_WORDS_DAYS};
+
+    /// Settings as 1.59 saved them.
+    fn from_159(limit: usize) -> AppSettings {
+        let mut v = serde_json::to_value(get_default_settings()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("history_words_days");
+        o.remove("history_words_asked");
+        o.insert("history_limit".into(), limit.into());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn updating_changes_nothing_until_the_person_says_yes() {
+        let s = from_159(5);
+        assert_eq!(s.history_words_days, None);
+        assert!(!s.history_words_asked);
+        assert_eq!(s.history_limit, 5);
+        let new = get_default_settings();
+        assert_eq!(new.history_words_days, Some(HISTORY_WORDS_DAYS));
+        assert!(new.history_words_asked, "a new install has nothing to be asked");
+        // The question on the History page offers the same number.
+        let page = include_str!("../../../src/components/settings/history/HistorySettings.tsx");
+        assert!(page.contains(&format!("const WORDS_DAYS = {HISTORY_WORDS_DAYS};")));
+    }
+
+    #[test]
+    fn yes_keeps_words_longer_and_leaves_a_chosen_limit_alone() {
+        let mut s = from_159(5);
+        keep_words(&mut s, Some(90));
+        assert_eq!((s.history_words_days, s.history_limit), (Some(90), 20));
+        // Set back to 5 afterwards, it is a choice.
+        s.history_limit = 5;
+        keep_words(&mut s, Some(30));
+        assert_eq!((s.history_words_days, s.history_limit), (Some(30), 5));
+
+        let mut s = from_159(50);
+        keep_words(&mut s, Some(90));
+        assert_eq!(s.history_limit, 50);
+    }
+
+    #[test]
+    fn no_keeps_things_as_they_were_and_is_not_asked_again() {
+        let mut s = from_159(5);
+        keep_words(&mut s, None);
+        assert_eq!((s.history_words_days, s.history_limit), (None, 5));
+        assert!(s.history_words_asked);
     }
 }
