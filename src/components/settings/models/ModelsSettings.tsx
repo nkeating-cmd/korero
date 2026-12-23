@@ -14,6 +14,7 @@ import { useModelStore } from "@/stores/modelStore";
 import { LANGUAGES } from "@/lib/constants/languages.ts";
 import type { ModelInfo } from "@/bindings";
 import { VoiceModels } from "./VoiceModels";
+import { ModelAdvice } from "./ModelAdvice";
 
 // check if model supports a language based on its supported_languages list
 const modelSupportsLanguage = (model: ModelInfo, langCode: string): boolean => {
@@ -230,23 +231,14 @@ export const ModelsSettings: React.FC = () => {
         <h2 className="text-sm font-semibold text-text">Speech-to-text</h2>
       </div>
 
-      {/* v1.22.0 (AC1): help pick the right model for language + speed/accuracy. */}
-      <div className="rounded-xl border border-glass-border bg-glass-surface-thin p-3.5 text-sm leading-relaxed text-text-muted">
-        <p className="mb-1.5 font-medium text-text">Choosing a model</p>
-        <p>
-          <span className="font-medium text-text">Parakeet V3</span> (the default)
-          is the fastest, and among the most accurate for English and European
-          languages — but it has no te reo Māori support at all, and it cannot
-          use your custom words while it listens. For{" "}
-          <span className="font-medium text-text">te reo Māori</span> or other
-          languages, choose a <span className="font-medium text-text">Whisper</span>{" "}
-          model (Large or Turbo): they cover 99 languages and apply your custom
-          words at the moment of transcription, so macrons and names come out
-          right first time instead of being repaired afterwards.
-          Larger models are more accurate but slower — pick the smallest that
-          reads your speech correctly.
-        </p>
-      </div>
+      {/* 1.61 (B4): advice from the models offered, with the one in use. */}
+      <ModelAdvice
+        models={models}
+        currentModel={currentModel}
+        status={getModelStatus}
+        onUse={handleModelSelect}
+        onDownload={handleModelDownload}
+      />
       {filteredModels.length > 0 ? (
         <div className="space-y-6">
           {/* Downloaded Models Section — header always visible so filter stays accessible */}
