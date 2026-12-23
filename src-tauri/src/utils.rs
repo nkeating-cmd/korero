@@ -31,7 +31,7 @@ pub fn cancel_current_operation(app: &AppHandle) {
     // Cancel any ongoing recording
     let audio_manager = app.state::<Arc<AudioRecordingManager>>();
     let recording_was_active = audio_manager.is_recording();
-    audio_manager.cancel_recording();
+    let can_undo = audio_manager.cancel_recording();
     if !recording_was_active {
         // Nothing is being recorded, so this is about words still on their way to the
         // cursor. They stay in History; they are not pasted.
@@ -40,7 +40,17 @@ pub fn cancel_current_operation(app: &AppHandle) {
 
     // Update tray icon and hide overlay
     change_tray_icon(app, crate::tray::TrayIconState::Idle);
-    hide_recording_overlay(app);
+    if can_undo {
+        // Kōrero 1.60: Escape is the default cancel key and works in every app, so a
+        // press meant for something else could lose a long dictation.
+        show_overlay_notice(
+            app,
+            "notice-cancelled",
+            crate::managers::audio::UNDO_CANCEL.as_millis() as u64,
+        );
+    } else {
+        hide_recording_overlay(app);
+    }
 
     // Unload model if immediate unload is enabled
     let tm = app.state::<Arc<TranscriptionManager>>();

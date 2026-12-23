@@ -53,6 +53,8 @@ enum Command {
     /// Kōrero 1.59: the microphone went away; finish with what there is.
     MicrophoneLost,
     ProcessingFinished,
+    /// Kōrero 1.60: bring back the dictation that was just cancelled.
+    UndoCancel,
 }
 
 /// Pipeline lifecycle, owned exclusively by the coordinator thread.
@@ -228,6 +230,14 @@ impl TranscriptionCoordinator {
                             }
                         }
 
+                        Some(Command::UndoCancel) => {
+                            // Not while another dictation is being recorded: starting one
+                            // gives up the cancelled one.
+                            if matches!(stage, Stage::Idle | Stage::Processing) {
+                                undo_cancel(&app, &mut stage);
+                            }
+                        }
+
                         Some(Command::ProcessingFinished) => {
                             // Kōrero (v1.18.0): only reset when actually in
                             // Processing. A new recording may already be live
@@ -299,6 +309,13 @@ impl TranscriptionCoordinator {
         }
     }
 
+    /// Kōrero 1.60: Undo, on the pill or in the tray menu.
+    pub fn notify_undo_cancel(&self) {
+        if self.tx.send(Command::UndoCancel).is_err() {
+            warn!("Transcription coordinator channel closed");
+        }
+    }
+
     /// v1.19.3: finish the active recording/latch (stop + transcribe).
     pub fn notify_finish_active(&self) {
         if self.tx.send(Command::FinishActive).is_err() {
@@ -316,6 +333,17 @@ impl TranscriptionCoordinator {
 pub fn finish_active_recording(app: AppHandle) -> Result<(), String> {
     if let Some(c) = app.try_state::<TranscriptionCoordinator>() {
         c.notify_finish_active();
+    }
+    Ok(())
+}
+
+/// Kōrero 1.60: bring back the dictation that was just cancelled, as if Stop had been
+/// used instead. Nothing happens once the time for it is up.
+#[tauri::command]
+#[specta::specta]
+pub fn undo_cancel_dictation(app: AppHandle) -> Result<(), String> {
+    if let Some(c) = app.try_state::<TranscriptionCoordinator>() {
+        c.notify_undo_cancel();
     }
     Ok(())
 }
@@ -412,6 +440,22 @@ fn stop(app: &AppHandle, stage: &mut Stage, binding_id: &str, hotkey_string: &st
         return;
     };
     action.stop(app, binding_id, hotkey_string);
+    *stage = Stage::Processing;
+}
+
+fn undo_cancel(app: &AppHandle, stage: &mut Stage) {
+    let Some((binding_id, samples)) = app
+        .try_state::<Arc<AudioRecordingManager>>()
+        .and_then(|a| a.take_cancelled())
+    else {
+        debug!("Nothing to undo");
+        return;
+    };
+    let Some(action) = ACTION_MAP.get(&binding_id) else {
+        warn!("No action in ACTION_MAP for '{binding_id}'");
+        return;
+    };
+    action.undo_cancel(app, &binding_id, samples);
     *stage = Stage::Processing;
 }
 

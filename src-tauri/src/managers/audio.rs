@@ -1,5 +1,6 @@
 ﻿use crate::audio_toolkit::{list_input_devices, vad::SmoothedVad, AudioRecorder, SileroVad};
 use crate::helpers::clamshell;
+use crate::managers::recording_gate::{RecordingGate, RecordingState};
 use crate::settings::{get_settings, AppSettings};
 use crate::utils;
 use log::{debug, error, info};
@@ -9,6 +10,31 @@ use std::time::{Duration, Instant};
 use tauri::Manager;
 
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Is the computer's sound already muted? `false` where we can't tell.
+fn is_muted() -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::{
+            Media::Audio::{
+                eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
+                MMDeviceEnumerator,
+            },
+            System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED},
+        };
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let read = || -> windows::core::Result<bool> {
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let speaker = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+            let volume = speaker.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?;
+            Ok(volume.GetMute()?.as_bool())
+        };
+        read().unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    false
+}
 
 fn set_mute(mute: bool) {
     // Expected behavior:
@@ -103,10 +129,42 @@ const WHISPER_SAMPLE_RATE: usize = 16000;
 
 /* â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
-#[derive(Clone, Debug)]
-pub enum RecordingState {
-    Idle,
-    Recording { binding_id: String },
+/// How long a cancelled dictation can be brought back. Kept in memory only, never on
+/// disk: people cancel private speech too.
+pub const UNDO_CANCEL: Duration = Duration::from_secs(10);
+
+/// Less speech than this is a slip of the finger, not worth offering back.
+const WORTH_UNDOING: usize = WHISPER_SAMPLE_RATE / 2;
+
+/// Kōrero 1.60: a dictation the person cancelled, for as long as Undo is offered.
+#[derive(Default)]
+struct HeldDictation {
+    /// Goes up each time, so an old timer can't drop a newer dictation.
+    id: u64,
+    held: Option<(String, Vec<f32>)>,
+}
+
+impl HeldDictation {
+    /// Keep it if it can be brought back. Returns the id its timer drops.
+    fn keep(&mut self, binding_id: &str, samples: Vec<f32>) -> Option<u64> {
+        self.id += 1;
+        self.held = (crate::transcription_coordinator::is_transcribe_binding(binding_id)
+            && samples.len() >= WORTH_UNDOING)
+            .then(|| (binding_id.to_string(), samples));
+        self.held.is_some().then_some(self.id)
+    }
+
+    fn drop_if(&mut self, id: u64) -> bool {
+        self.id == id && self.held.take().is_some()
+    }
+}
+
+/// A recording this short is padded: the speech models need a second or so.
+fn pad_short(mut samples: Vec<f32>) -> Vec<f32> {
+    if !samples.is_empty() && samples.len() < WHISPER_SAMPLE_RATE {
+        samples.resize(WHISPER_SAMPLE_RATE * 5 / 4, 0.0);
+    }
+    samples
 }
 
 #[derive(Clone, Debug)]
@@ -154,7 +212,7 @@ fn create_audio_recorder(
 
 #[derive(Clone)]
 pub struct AudioRecordingManager {
-    state: Arc<Mutex<RecordingState>>,
+    state: Arc<RecordingGate>,
     mode: Arc<Mutex<MicrophoneMode>>,
     app_handle: tauri::AppHandle,
 
@@ -165,6 +223,7 @@ pub struct AudioRecordingManager {
     close_generation: Arc<AtomicU64>,
     /// The microphone went away during the recording that just stopped.
     lost_mid_recording: Arc<AtomicBool>,
+    held: Arc<Mutex<HeldDictation>>,
 }
 
 impl AudioRecordingManager {
@@ -179,7 +238,7 @@ impl AudioRecordingManager {
         };
 
         let manager = Self {
-            state: Arc::new(Mutex::new(RecordingState::Idle)),
+            state: Arc::new(RecordingGate::new()),
             mode: Arc::new(Mutex::new(mode.clone())),
             app_handle: app.clone(),
 
@@ -189,6 +248,7 @@ impl AudioRecordingManager {
             did_mute: Arc::new(Mutex::new(false)),
             close_generation: Arc::new(AtomicU64::new(0)),
             lost_mid_recording: Arc::new(AtomicBool::new(false)),
+            held: Arc::new(Mutex::new(HeldDictation::default())),
         };
 
         // Always-on?  Open immediately.
@@ -237,7 +297,7 @@ impl AudioRecordingManager {
             // Hold state lock across the check AND close to serialize against
             // try_start_recording, preventing a race where the stream is closed
             // under an active recording.
-            let state = rm.state.lock().unwrap();
+            let state = rm.state.lock();
             if rm.close_generation.load(Ordering::SeqCst) == gen
                 && matches!(*state, RecordingState::Idle)
             {
@@ -255,11 +315,25 @@ impl AudioRecordingManager {
     /* ---------- microphone life-cycle -------------------------------------- */
 
     /// Applies mute if mute_while_recording is enabled and stream is open
+    ///
+    /// Kōrero 1.60: only while something is being recorded. This runs after the start
+    /// sound, by which time a short dictation can be over, and the computer then stayed
+    /// muted. Sound the person had already muted is left alone, so it stays muted after.
     pub fn apply_mute(&self) {
         let settings = get_settings(&self.app_handle);
+        // Held until the mute is noted, so a stop (which changes the state first and
+        // unmutes after) can't fall in between.
+        let state = self.state.lock();
+        if !matches!(*state, RecordingState::Recording { .. }) {
+            return;
+        }
         let mut did_mute_guard = self.did_mute.lock().unwrap();
 
-        if settings.mute_while_recording && *self.is_open.lock().unwrap() {
+        if settings.mute_while_recording
+            && *self.is_open.lock().unwrap()
+            && !*did_mute_guard
+            && !is_muted()
+        {
             set_mute(true);
             *did_mute_guard = true;
             debug!("Mute applied");
@@ -381,7 +455,9 @@ impl AudioRecordingManager {
 
         match (cur_mode, &new_mode) {
             (MicrophoneMode::AlwaysOn, MicrophoneMode::OnDemand) => {
-                if matches!(*self.state.lock().unwrap(), RecordingState::Idle) {
+                // Held across the close, so nothing starts recording in between.
+                let state = self.state.lock_after_stop();
+                if matches!(*state, RecordingState::Idle) {
                     self.close_generation.fetch_add(1, Ordering::SeqCst);
                     self.stop_microphone_stream();
                 }
@@ -413,9 +489,12 @@ impl AudioRecordingManager {
     /* ---------- recording --------------------------------------------------- */
 
     pub fn try_start_recording(&self, binding_id: &str) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap();
+        // Kōrero 1.60: a dictation that is still stopping lets go of the microphone first.
+        let mut state = self.state.lock_after_stop();
 
         if let RecordingState::Idle = *state {
+            // Moving on: a cancelled dictation can no longer be brought back.
+            self.held.lock().unwrap().held = None;
             self.lost_mid_recording.store(false, Ordering::SeqCst);
             // Kōrero 1.59 (N2): a stream whose device went away still counts as
             // open. Close it, so it is opened again (always-on included).
@@ -459,95 +538,138 @@ impl AudioRecordingManager {
         Ok(())
     }
 
+    /// Kōrero 1.60: call as soon as the person asks to stop, before `stop_recording`,
+    /// so a new dictation pressed straight after waits its turn.
+    pub fn request_stop(&self, binding_id: &str) {
+        self.state.request_stop(binding_id);
+    }
+
     pub fn stop_recording(&self, binding_id: &str) -> Option<Vec<f32>> {
-        let mut state = self.state.lock().unwrap();
-
-        match *state {
-            RecordingState::Recording {
-                binding_id: ref active,
-            } if active == binding_id => {
-                *state = RecordingState::Idle;
-                drop(state);
-
-                // Optionally keep recording for a bit longer to capture trailing audio
-                let settings = get_settings(&self.app_handle);
-                if settings.extra_recording_buffer_ms > 0 {
-                    debug!(
-                        "Extra recording buffer: sleeping {}ms before stopping",
-                        settings.extra_recording_buffer_ms
-                    );
-                    std::thread::sleep(Duration::from_millis(settings.extra_recording_buffer_ms));
-                }
-
-                let samples = if let Some(rec) = self.recorder.lock().unwrap().as_ref() {
-                    match rec.stop() {
-                        Ok(buf) => buf,
-                        Err(e) => {
-                            error!("stop() failed: {e}");
-                            Vec::new()
-                        }
-                    }
-                } else {
-                    error!("Recorder not available");
-                    Vec::new()
-                };
-                self.lost_mid_recording
-                    .store(self.stream_lost(), Ordering::SeqCst);
-
-                *self.is_recording.lock().unwrap() = false;
-
-                // In on-demand mode, close the mic (lazily if the setting is enabled)
-                if matches!(*self.mode.lock().unwrap(), MicrophoneMode::OnDemand) {
-                    if get_settings(&self.app_handle).lazy_stream_close {
-                        self.schedule_lazy_close();
-                    } else {
-                        self.stop_microphone_stream();
-                    }
-                }
-
-                // Pad if very short
-                let s_len = samples.len();
-                // debug!("Got {} samples", s_len);
-                if s_len < WHISPER_SAMPLE_RATE && s_len > 0 {
-                    let mut padded = samples;
-                    padded.resize(WHISPER_SAMPLE_RATE * 5 / 4, 0.0);
-                    Some(padded)
-                } else {
-                    Some(samples)
-                }
-            }
-            _ => None,
+        if !self.state.claim_stop(binding_id) {
+            return None;
         }
+
+        // Optionally keep recording for a bit longer to capture trailing audio
+        let settings = get_settings(&self.app_handle);
+        if settings.extra_recording_buffer_ms > 0 {
+            debug!(
+                "Extra recording buffer: sleeping {}ms before stopping",
+                settings.extra_recording_buffer_ms
+            );
+            std::thread::sleep(Duration::from_millis(settings.extra_recording_buffer_ms));
+        }
+        Some(pad_short(self.collect_and_release()))
     }
+
+    /// Fetch the samples, let go of the microphone, and only then let the next
+    /// recording begin. The caller has claimed the recording.
+    fn collect_and_release(&self) -> Vec<f32> {
+        let samples = match self.recorder.lock().unwrap().as_ref().map(|r| r.stop()) {
+            Some(Ok(buf)) => buf,
+            Some(Err(e)) => {
+                error!("stop() failed: {e}");
+                Vec::new()
+            }
+            None => {
+                error!("Recorder not available");
+                Vec::new()
+            }
+        };
+        self.lost_mid_recording
+            .store(self.stream_lost(), Ordering::SeqCst);
+        *self.is_recording.lock().unwrap() = false;
+
+        // In on-demand mode, close the mic (lazily if the setting is enabled)
+        if matches!(*self.mode.lock().unwrap(), MicrophoneMode::OnDemand) {
+            if get_settings(&self.app_handle).lazy_stream_close {
+                self.schedule_lazy_close();
+            } else {
+                self.stop_microphone_stream();
+            }
+        }
+        self.state.released();
+        samples
+    }
+
     pub fn is_recording(&self) -> bool {
-        matches!(
-            *self.state.lock().unwrap(),
-            RecordingState::Recording { .. }
-        )
+        self.state.is_recording()
     }
 
-    /// Cancel any ongoing recording without returning audio samples
-    pub fn cancel_recording(&self) {
-        let mut state = self.state.lock().unwrap();
+    /// Cancel any ongoing recording. Returns true when it can be brought back with
+    /// `take_cancelled`, which it can for `UNDO_CANCEL`.
+    pub fn cancel_recording(&self) -> bool {
+        let Some(binding_id) = self.state.claim_cancel() else {
+            return false;
+        };
+        let samples = self.collect_and_release();
+        // Kōrero 1.60: only a finished dictation used to do this, so with an always-on
+        // microphone the computer stayed muted until the next one.
+        self.remove_mute();
 
-        if let RecordingState::Recording { .. } = *state {
-            *state = RecordingState::Idle;
-            drop(state);
-
-            if let Some(rec) = self.recorder.lock().unwrap().as_ref() {
-                let _ = rec.stop(); // Discard the result
+        let Some(id) = self.held.lock().unwrap().keep(&binding_id, samples) else {
+            return false;
+        };
+        let held = Arc::clone(&self.held);
+        let app = self.app_handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(UNDO_CANCEL);
+            // Its own statement: the lock is let go before the menu is rebuilt.
+            let dropped = held.lock().unwrap().drop_if(id);
+            if dropped {
+                debug!("The cancelled dictation is gone");
+                crate::tray::refresh_idle_menu(&app);
             }
+        });
+        true
+    }
 
-            *self.is_recording.lock().unwrap() = false;
+    /// The dictation that was just cancelled, with the shortcut it was started by.
+    pub fn take_cancelled(&self) -> Option<(String, Vec<f32>)> {
+        self.held.lock().unwrap().held.take()
+    }
 
-            // In on-demand mode, close the mic (lazily if the setting is enabled)
-            if matches!(*self.mode.lock().unwrap(), MicrophoneMode::OnDemand) {
-                if get_settings(&self.app_handle).lazy_stream_close {
-                    self.schedule_lazy_close();
-                } else {
-                    self.stop_microphone_stream();
-                }
-            }
-        }
+    pub fn can_undo_cancel(&self) -> bool {
+        self.held.lock().unwrap().held.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_dictation_comes_back_whole() {
+        let mut h = HeldDictation::default();
+        let speech = vec![0.25; WHISPER_SAMPLE_RATE * 3];
+        assert!(h.keep("transcribe_alt", speech.clone()).is_some());
+        assert_eq!(h.held.take(), Some(("transcribe_alt".to_string(), speech)));
+    }
+
+    /// Undo pastes at the cursor. A note's words belong in the note.
+    #[test]
+    fn a_note_or_a_slip_is_not_offered_back() {
+        let mut h = HeldDictation::default();
+        assert_eq!(h.keep("korero_note_dictation", vec![0.1; 99_999]), None);
+        assert!(h.held.is_none());
+        assert_eq!(h.keep("transcribe", vec![0.1; 100]), None);
+        assert!(h.held.is_none());
+    }
+
+    #[test]
+    fn an_old_timer_does_not_drop_a_newer_dictation() {
+        let mut h = HeldDictation::default();
+        let first = h.keep("transcribe", vec![0.1; 20_000]).unwrap();
+        let second = h.keep("transcribe", vec![0.2; 20_000]).unwrap();
+        assert!(!h.drop_if(first));
+        assert!(h.held.is_some());
+        assert!(h.drop_if(second));
+        assert!(h.held.is_none());
+    }
+
+    #[test]
+    fn only_short_speech_is_padded() {
+        assert!(pad_short(Vec::new()).is_empty());
+        assert_eq!(pad_short(vec![0.1; 10]).len(), WHISPER_SAMPLE_RATE * 5 / 4);
+        assert_eq!(pad_short(vec![0.1; 40_000]).len(), 40_000);
     }
 }

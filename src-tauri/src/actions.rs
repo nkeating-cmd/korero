@@ -93,6 +93,8 @@ impl Drop for FinishGuard {
 pub trait ShortcutAction: Send + Sync {
     fn start(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
     fn stop(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
+    /// Kōrero 1.60: carry on with a dictation that was cancelled.
+    fn undo_cancel(&self, _app: &AppHandle, _binding_id: &str, _samples: Vec<f32>) {}
 }
 
 // Transcribe Action
@@ -716,6 +718,14 @@ pub(crate) async fn process_transcription_output(
     }
 }
 
+/// Where a dictation's samples come from.
+enum Speech {
+    /// The recording that is being stopped now.
+    Recorder,
+    /// Kōrero 1.60: one that was cancelled, and is being brought back.
+    Held(Vec<f32>),
+}
+
 impl ShortcutAction for TranscribeAction {
     fn start(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
         let start_time = Instant::now();
@@ -843,7 +853,24 @@ impl ShortcutAction for TranscribeAction {
     fn stop(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
         // Unregister the cancel shortcut when transcription stops
         shortcut::unregister_cancel_shortcut(app);
+        // First, so the start sound's delayed mute can't land after the unmute below,
+        // and a dictation pressed straight after waits for this one to let go.
+        app.state::<Arc<AudioRecordingManager>>()
+            .request_stop(binding_id);
+        self.finish(app, binding_id, Speech::Recorder);
+    }
 
+    fn undo_cancel(&self, app: &AppHandle, binding_id: &str, samples: Vec<f32>) {
+        info!("Bringing back the cancelled dictation");
+        // Cancelling may have unloaded the model.
+        app.state::<Arc<TranscriptionManager>>().initiate_model_load();
+        self.finish(app, binding_id, Speech::Held(samples));
+    }
+}
+
+impl TranscribeAction {
+    /// Turn speech into words at the cursor, and file it in History.
+    fn finish(&self, app: &AppHandle, binding_id: &str, speech: Speech) {
         let stop_time = Instant::now();
         debug!("TranscribeAction::stop called for binding: {}", binding_id);
 
@@ -878,8 +905,13 @@ impl ShortcutAction for TranscribeAction {
             );
 
             let stop_recording_time = Instant::now();
-            if let Some(samples) = rm.stop_recording(&binding_id) {
-                let mic_lost = rm.take_microphone_lost();
+            let speech = match speech {
+                Speech::Recorder => rm
+                    .stop_recording(&binding_id)
+                    .map(|samples| (samples, rm.take_microphone_lost())),
+                Speech::Held(samples) => Some((samples, false)),
+            };
+            if let Some((samples, mic_lost)) = speech {
                 debug!(
                     "Recording stopped and samples retrieved in {:?}, sample count: {}",
                     stop_recording_time.elapsed(),

@@ -1011,6 +1011,18 @@ async finishActiveRecording() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Kōrero 1.60: bring back the dictation that was just cancelled, as if Stop had been
+ * used instead. Nothing happens once the time for it is up.
+ */
+async undoCancelDictation() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("undo_cancel_dictation") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async ollamaStatus(baseUrl: string) : Promise<{ installed: boolean; running: boolean; exe_path: string | null }> {
     return await TAURI_INVOKE("ollama_status", { baseUrl });
 },

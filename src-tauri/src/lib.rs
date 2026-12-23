@@ -283,6 +283,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 // Use centralized cancellation that handles all operations
                 cancel_current_operation(app);
             }
+            "undo_cancel" => {
+                let _ = transcription_coordinator::undo_cancel_dictation(app.clone());
+            }
             "quit" => {
                 app.exit(0);
             }
@@ -598,6 +601,7 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             // Kōrero fork (v1.19.3): overlay "stop" button finishes a latched
             // recording (stop + transcribe), distinct from cancel/discard.
             transcription_coordinator::finish_active_recording,
+            transcription_coordinator::undo_cancel_dictation, // Kōrero 1.60
             commands::is_portable,
             commands::get_app_dir_path,
             commands::get_app_settings,
@@ -702,6 +706,8 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::tidy_history_entry_reo, // Kōrero (v1.40.0, M5)
             commands::history::update_history_limit,
             commands::history::update_recording_retention_period,
+            commands::history::search_history_entries, // Kōrero 1.60
+            commands::history::set_history_words_days, // Kōrero 1.60
             commands::ollama::pull_ollama_model,
             commands::ollama::check_ollama_connection,
             commands::ollama::cancel_ollama_pull, // Kōrero 1.43

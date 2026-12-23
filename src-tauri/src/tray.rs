@@ -1,3 +1,4 @@
+use crate::managers::audio::AudioRecordingManager;
 use crate::managers::history::{HistoryEntry, HistoryManager};
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::TranscriptionManager;
@@ -114,6 +115,16 @@ pub fn change_tray_icon(app: &AppHandle, icon: TrayIconState) {
 
     // Update menu based on state
     update_tray_menu(app, &icon, None);
+}
+
+/// Rebuild the menu if nothing is going on, to drop a line that no longer applies.
+pub fn refresh_idle_menu(app: &AppHandle) {
+    let recording = app
+        .try_state::<Arc<AudioRecordingManager>>()
+        .is_some_and(|a| a.is_recording());
+    if !recording {
+        update_tray_menu(app, &TrayIconState::Idle, None);
+    }
 }
 
 pub fn tray_tooltip() -> String {
@@ -257,7 +268,7 @@ fn update_tray_menu_inner(
                 PredefinedMenuItem::separator(app)?,
                 PredefinedMenuItem::separator(app)?,
             );
-            Menu::with_items(
+            let menu = Menu::with_items(
                 app,
                 &[
                     &version_i, &s1,
@@ -266,7 +277,22 @@ fn update_tray_menu_inner(
                     &settings_i, &check_updates_i, &s4,
                     &quit_i,
                 ],
-            )?
+            )?;
+            // Kōrero 1.60: the same Undo as on the pill, for when the pill is off.
+            let can_undo = app
+                .try_state::<Arc<AudioRecordingManager>>()
+                .is_some_and(|a| a.can_undo_cancel());
+            if can_undo {
+                let undo_i = MenuItem::with_id(
+                    app,
+                    "undo_cancel",
+                    &strings.undo_cancel,
+                    true,
+                    None::<&str>,
+                )?;
+                menu.insert(&undo_i, 2)?;
+            }
+            menu
         }
     };
 
@@ -341,6 +367,7 @@ mod tests {
             post_process_prompt: None,
             post_process_requested: false,
             post_process_failure: None,
+            has_audio: true,
         }
     }
 
