@@ -589,7 +589,10 @@
         "days90": "90 days",
         "days365": "1 year",
         "days": "{{count}} days",
-        "forever": "Until I delete it"
+        "forever": "Until I delete it",
+        "shorterTitle": "Delete older words now?",
+        "shorterBody": "Dictations past the new limit are deleted straight away and can't be brought back. Starred ones stay.",
+        "shorterYes": "Delete older words"
       },
       "alwaysOnMicrophone": {
         "label": "Always-on microphone",

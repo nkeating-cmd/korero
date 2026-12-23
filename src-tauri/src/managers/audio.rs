@@ -279,6 +279,10 @@ impl AudioRecordingManager {
 
     /* ---------- helper methods --------------------------------------------- */
 
+    pub fn is_recording_binding(&self, binding_id: &str) -> bool {
+        self.state.is_recording_binding(binding_id)
+    }
+
     /// Kōrero 1.60: the microphone in use because the chosen one isn't connected.
     pub fn stand_in_microphone(&self) -> Option<String> {
         self.stand_in.lock().unwrap().clone()
@@ -359,10 +363,12 @@ impl AudioRecordingManager {
         if !matches!(*state, RecordingState::Recording { .. }) {
             return;
         }
+        // Read first: opening and closing the microphone lock these two the other way round.
+        let is_open = *self.is_open.lock().unwrap();
         let mut did_mute_guard = self.did_mute.lock().unwrap();
 
         if settings.mute_while_recording
-            && *self.is_open.lock().unwrap()
+            && is_open
             && !*did_mute_guard
             && !is_muted()
         {

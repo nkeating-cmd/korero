@@ -2,10 +2,15 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import { Dropdown } from "../ui/Dropdown";
 import { SettingContainer } from "../ui/SettingContainer";
+import { confirmDestructive } from "../ui/confirmToast";
 import { useSettings } from "../../hooks/useSettings";
 
 const WITH_RECORDING = "with_recording";
 const PRESETS = ["30", "90", "365"];
+
+/** Days as something to compare: 0 is for good, none is as long as the recording. */
+const length = (days: number | null) =>
+  days === null ? -1 : days === 0 ? Infinity : days;
 
 /** Kōrero 1.60: how long words outlive their recording in History. */
 export const HistoryWords: React.FC<{
@@ -35,6 +40,20 @@ export const HistoryWords: React.FC<{
     });
   }
 
+  const choose = (value: string) => {
+    const next = value === WITH_RECORDING ? null : Number(value);
+    const save = () => updateSetting("history_words_days", next);
+    // A shorter time deletes words straight away, and they can't be brought back.
+    if (length(next) < length(days)) {
+      confirmDestructive(
+        t("settings.debug.historyWords.shorterTitle"),
+        t("settings.debug.historyWords.shorterBody"),
+        t("settings.debug.historyWords.shorterYes"),
+        save,
+      );
+    } else void save();
+  };
+
   return (
     <SettingContainer
       title={t("settings.debug.historyWords.title")}
@@ -45,12 +64,7 @@ export const HistoryWords: React.FC<{
       <Dropdown
         options={options}
         selectedValue={selected}
-        onSelect={(v) =>
-          void updateSetting(
-            "history_words_days",
-            v === WITH_RECORDING ? null : Number(v),
-          )
-        }
+        onSelect={choose}
         disabled={isUpdating("history_words_days")}
       />
     </SettingContainer>

@@ -64,6 +64,11 @@ impl RecordingGate {
         matches!(*self.lock(), RecordingState::Recording { .. })
     }
 
+    /// Whether this shortcut is what is recording. A note is not.
+    pub fn is_recording_binding(&self, binding: &str) -> bool {
+        matches!(&*self.lock(), RecordingState::Recording { binding_id } if binding_id == binding)
+    }
+
     /// The person has asked to stop. Called before anything slow, so that a new
     /// recording waits rather than being refused.
     pub fn request_stop(&self, binding: &str) {
@@ -123,6 +128,17 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn a_note_is_not_mistaken_for_the_dictation_that_was_refused() {
+        let gate = RecordingGate::new();
+        *gate.lock() = RecordingState::Recording {
+            binding_id: "note".into(),
+        };
+        assert!(gate.is_recording());
+        assert!(!gate.is_recording_binding("transcribe"));
+        assert!(gate.is_recording_binding("note"));
+    }
     use std::time::Instant;
 
     fn recording(id: &str) -> Arc<RecordingGate> {

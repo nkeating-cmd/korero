@@ -51,7 +51,7 @@ Every meeting, name and setting in that file is invented.
 | 1.60 the recording stays when the note can't be saved, or transcribing fails                                                                                                                                                                              | Negative              |
 | 1.60 the pill: Undo, a stand-in microphone, a microphone that didn't start                                                                                                                                                                                | Positive              |
 
-The table names the main claims, not all 59 tests: the specs for appearance, learning and voice models aren't listed.
+The table names the main claims, not all 62 tests: the specs for appearance, learning and voice models aren't listed.
 
 Seen failing (12 November 2026):
 

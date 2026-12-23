@@ -764,20 +764,25 @@ impl ShortcutAction for TranscribeAction {
 
         let mut recording_error: Option<String> = None;
         if is_always_on {
-            // Always-on mode: Play audio feedback immediately, then apply mute after sound finishes
-            debug!("Always-on mode: Playing audio feedback immediately");
-            let rm_clone = Arc::clone(&rm);
-            let app_clone = app.clone();
-            // The blocking helper exits immediately if audio feedback is disabled,
-            // so we can always reuse this thread to ensure mute happens right after playback.
-            std::thread::spawn(move || {
-                play_feedback_sound_blocking(&app_clone, SoundType::Start);
-                rm_clone.apply_mute();
-            });
-
-            if let Err(e) = rm.try_start_recording(&binding_id) {
-                debug!("Recording failed: {}", e);
-                recording_error = Some(e);
+            // Always-on mode: start, play audio feedback, then apply mute after sound finishes
+            debug!("Always-on mode: Starting recording, then audio feedback");
+            // Kōrero 1.60: started first. It can wait for the last dictation to let go,
+            // and a mute that lands before it has begun is not applied.
+            match rm.try_start_recording(&binding_id) {
+                Ok(()) => {
+                    let rm_clone = Arc::clone(&rm);
+                    let app_clone = app.clone();
+                    // The blocking helper exits immediately if audio feedback is disabled,
+                    // so we can always reuse this thread to ensure mute happens right after playback.
+                    std::thread::spawn(move || {
+                        play_feedback_sound_blocking(&app_clone, SoundType::Start);
+                        rm_clone.apply_mute();
+                    });
+                }
+                Err(e) => {
+                    debug!("Recording failed: {}", e);
+                    recording_error = Some(e);
+                }
             }
         } else {
             // On-demand mode: Start recording first, then play audio feedback, then apply mute

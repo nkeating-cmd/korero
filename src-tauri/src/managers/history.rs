@@ -489,9 +489,13 @@ impl HistoryManager {
             error!("History clean-up failed: {e}");
         }
 
-        // Emit typed event for real-time frontend updates
+        // Emit typed event for real-time frontend updates. Clean-up may have taken the
+        // recording, or the entry too, when none are to be kept.
+        let Ok(now) = Self::entry_by_id_with_conn(&conn, entry.id) else {
+            return Ok(entry);
+        };
         if let Err(e) = (HistoryUpdatePayload::Added {
-            entry: entry.clone(),
+            entry: self.with_audio(now),
         })
         .emit(&self.app_handle)
         {

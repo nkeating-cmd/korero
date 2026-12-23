@@ -142,6 +142,83 @@ test("a recording stays when the note can't be saved", async ({ page }) => {
   expect(await invoked(page)).not.toContain("note_delete_recording");
 });
 
+/** Hold one command's answer until `release` is called on the page. */
+const hold = (page: Page, cmd: string) =>
+  page.addInitScript((cmd) => {
+    const w = window as unknown as {
+      release: () => void;
+      __TAURI_INTERNALS__: {
+        invoke: (c: string, a: unknown) => Promise<unknown>;
+      };
+    };
+    const gate = new Promise<void>((r) => (w.release = r));
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (c, a) => {
+      const answer = await invoke(c, a);
+      if (c === cmd) await gate;
+      return answer;
+    };
+  }, cmd);
+const release = (page: Page) =>
+  page.evaluate(() => (window as unknown as { release: () => void }).release());
+const editor = (page: Page) => page.locator("textarea").first();
+
+test("a note can't be processed while a left-over dictation is on its way in", async ({
+  page,
+}) => {
+  await installTauriMock(page, [], {
+    note_recordings: [left],
+    note_retry_recording: "Rescued words",
+  });
+  await hold(page, "note_retry_recording");
+  await openNotes(page);
+  await page.getByRole("button", { name: "Transcribe + clean up" }).click();
+  await editor(page).fill("Old text");
+  const process = page.getByRole("button", { name: "Process note" });
+  await expect(process).toBeEnabled();
+  await page.getByRole("button", { name: "Add to this note" }).click();
+  await expect(process).toBeDisabled();
+  await release(page);
+  await expect(editor(page)).toHaveValue(/Old text.*Rescued words/);
+  await expect(process).toBeEnabled();
+});
+
+test("words added while a note is processed are not replaced", async ({
+  page,
+}) => {
+  await installTauriMock(page, [], { note_post_process: "Cleaned" });
+  await hold(page, "note_post_process");
+  await openNotes(page);
+  await page.getByRole("button", { name: "Transcribe + clean up" }).click();
+  await editor(page).fill("Old text");
+  await page.getByRole("button", { name: "Process note" }).click();
+  await editor(page).fill("Old text and more");
+  await release(page);
+  await expect(page.getByText("so it was left as it is")).toBeVisible();
+  await expect(editor(page)).toHaveValue("Old text and more");
+  await page.getByRole("button", { name: "Replace it" }).click();
+  await expect(editor(page)).toHaveValue("Cleaned");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(editor(page)).toHaveValue("Old text and more");
+});
+
+test("keeping words for a shorter time asks first", async ({ page }) => {
+  await installTauriMock(page, [], { get_app_settings: asked });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Advanced" }).click();
+  const choose = async (from: string, to: string) => {
+    await page.getByRole("button", { name: from }).click();
+    await page.getByRole("option", { name: to }).click();
+  };
+  await choose("90 days", "30 days");
+  await expect(page.getByText("Delete older words now?")).toBeVisible();
+  expect(await invoked(page)).not.toContain("set_history_words_days");
+  await page.getByRole("button", { name: "Delete older words" }).click();
+  await expect
+    .poll(() => argsOf(page, "set_history_words_days"))
+    .toEqual({ days: 30 });
+});
+
 test("a note dictation that fails is offered again", async ({ page }) => {
   await installTauriMock(page, [], {
     note_start_dictation: null,

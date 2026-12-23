@@ -18,6 +18,7 @@ Your words stay yours: easier to get back, and harder to lose by accident.
 **History**
 
 - Kōrero can keep the words of a dictation after its recording is deleted: 90 days on a new install. If you are updating, History asks once, and nothing changes until you say yes. It is under _Advanced_, _Keep the words_.
+- Going back to 1.59 deletes words that have outlived their recording, at the next dictation. Copy `history.db` from the app's data folder first.
 - Search every dictation. Capitals and macrons don't matter.
 - Deleted dictations are overwritten in the database file, not only marked as free space.
 

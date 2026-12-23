@@ -158,7 +158,7 @@ export const useNotes = create<NotesState>((set, get) => ({
         return;
       }
       get().placeWords(noteId, text);
-      await get().deleteUnwritten(name);
+      await deleteOnceSaved(name);
     } catch (e) {
       toast.error(`Still couldn't transcribe it: ${String(e)}`);
     } finally {
@@ -167,8 +167,6 @@ export const useNotes = create<NotesState>((set, get) => ({
   },
 
   deleteUnwritten: async (name) => {
-    // The words have to be saved before their recording goes.
-    if (!saveNotesNow()) return;
     try {
       const res = await commands.noteDeleteRecording(name);
       if (res.status !== "ok") {
@@ -289,7 +287,7 @@ export const useNotes = create<NotesState>((set, get) => ({
         return;
       }
       const updated = get().placeWords(noteId, text);
-      if (recording) await get().deleteUnwritten(recording);
+      if (recording) await deleteOnceSaved(recording);
       if (cleanup && updated) {
         await get().processNote({ noteId, content: updated, prompt, model, onSuggest });
       }
@@ -320,6 +318,8 @@ export const useNotes = create<NotesState>((set, get) => ({
       toast.message("Already processing a note — one at a time.");
       return;
     }
+    // Words on their way into the note would be missing from what is sent.
+    if (get().retrying) return;
     set({ processing: { noteId, startedAt: Date.now() } });
     try {
       const res = await commands.notePostProcess(text, prompt, model);
@@ -338,8 +338,29 @@ export const useNotes = create<NotesState>((set, get) => ({
         toast.error("The model returned no output — note unchanged.");
         return;
       }
-      if (!get().notes.some((n) => n.id === noteId)) {
+      const now = get().notes.find((n) => n.id === noteId);
+      if (!now) {
         toast.message("The note was deleted while it was being processed.");
+        return;
+      }
+      // Kōrero 1.60: the result knows nothing of words added since it was asked for.
+      if (now.content !== content) {
+        toast.message("You changed this note while it was being processed, so it was left as it is.", {
+          action: {
+            label: "Replace it",
+            onClick: () => {
+              const latest = get().notes.find((n) => n.id === noteId);
+              if (!latest) return;
+              set({ snapshot: { id: noteId, content: latest.content } });
+              get().patchNote(noteId, { content: out });
+              toast.success("Note replaced.", {
+                action: { label: "Undo", onClick: () => get().undo() },
+                duration: 8000,
+              });
+            },
+          },
+          duration: 15000,
+        });
         return;
       }
       set({ snapshot: { id: noteId, content } });
@@ -389,6 +410,11 @@ const write = (payload: string): boolean => {
 function saveNotesNow(): boolean {
   const payload = JSON.stringify(useNotes.getState().notes);
   return payload === lastWritten || write(payload);
+}
+/** The words are in a note: once that is saved, their recording can go. */
+async function deleteOnceSaved(name: string): Promise<void> {
+  if (saveNotesNow()) return useNotes.getState().deleteUnwritten(name);
+  toast.warning("This note couldn't be saved to the computer, so its recording is kept.");
 }
 useNotes.subscribe((s, prev) => {
   if (s.notes === prev.notes) return;

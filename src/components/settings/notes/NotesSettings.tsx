@@ -302,7 +302,7 @@ export const NotesSettings: React.FC = () => {
           <p className="text-[13.5px]">
             {unwritten.length === 1
               ? "One dictation couldn't be written out. Its recording is kept until you try again or delete it."
-              : `${unwritten.length} dictations couldn't be written out. Their recordings are kept until you try again or delete them.`}
+              : `${unwritten.length} dictations couldn't be written out. Their recordings are kept until you try again or delete them, up to the latest ten.`}
           </p>
           {unwritten.map((r) => (
             <div key={r.name} className="flex flex-wrap items-center gap-2">
@@ -525,7 +525,7 @@ export const NotesSettings: React.FC = () => {
                         onSuggest: suggest,
                       })
                     }
-                    disabled={!!processing || finishing || recording || !activeNote.content.trim()}
+                    disabled={!!processing || retrying !== null || finishing || recording || !activeNote.content.trim()}
                     title="Run the selected prompt and AI model over the whole note (Undo available)"
                   >
                     {processingHere ? (
