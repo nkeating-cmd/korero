@@ -1,4 +1,4 @@
-import i18n from "i18next";
+import i18n, { type BackendModule } from "i18next";
 import { initReactI18next } from "react-i18next";
 import { locale } from "@tauri-apps/plugin-os";
 import { LANGUAGE_METADATA } from "./languages";
@@ -9,23 +9,46 @@ import {
   updateDocumentLanguage,
 } from "@/lib/utils/rtl";
 
-// Auto-discover translation files using Vite's glob import
-const localeModules = import.meta.glob<{ default: Record<string, unknown> }>(
-  "./locales/*/translation.json",
-  { eager: true },
-);
+// Kōrero 1.61: English is built in; every other language is its own file,
+// loaded only when chosen. All twenty used to be parsed in every window (the
+// main window, the pill and the meeting recorder): 586 kB, of which English
+// is 38 kB.
+import en from "./locales/en/translation.json";
 
-// Build resources from discovered locale files
-const resources: Record<string, { translation: Record<string, unknown> }> = {};
-for (const [path, module] of Object.entries(localeModules)) {
+type Bundle = { default: Record<string, unknown> };
+const otherLocales = import.meta.glob<Bundle>([
+  "./locales/*/translation.json",
+  "!./locales/en/translation.json",
+]);
+
+const loaders: Record<string, () => Promise<Bundle>> = {};
+for (const [path, load] of Object.entries(otherLocales)) {
   const langCode = path.match(/\.\/locales\/(.+)\/translation\.json/)?.[1];
-  if (langCode) {
-    resources[langCode] = { translation: module.default };
-  }
+  if (langCode) loaders[langCode] = load;
 }
 
+/**
+ * Hands i18next a language's file when it first needs it, so every
+ * `changeLanguage` (settings, the pill, the language picker) waits for it.
+ */
+const lazyLocales: BackendModule = {
+  type: "backend",
+  init: () => {},
+  read: (language, _namespace, callback) => {
+    const load = loaders[language];
+    if (!load) {
+      callback(null, {});
+      return;
+    }
+    load().then(
+      (bundle) => callback(null, bundle.default),
+      (error: Error) => callback(error, false),
+    );
+  },
+};
+
 // Build supported languages list from discovered locales + metadata
-export const SUPPORTED_LANGUAGES = Object.keys(resources)
+export const SUPPORTED_LANGUAGES = ["en", ...Object.keys(loaders)]
   .map((code) => {
     const meta = LANGUAGE_METADATA[code];
     if (!meta) {
@@ -73,8 +96,10 @@ const getSupportedLanguage = (
 
 // Initialize i18n with English as default
 // Language will be synced from settings after init
-i18n.use(initReactI18next).init({
-  resources,
+i18n.use(lazyLocales).use(initReactI18next).init({
+  resources: { en: { translation: en } },
+  // Kōrero 1.61: English is here; the backend fetches the others.
+  partialBundledLanguages: true,
   lng: "en",
   fallbackLng: "en",
   interpolation: {
