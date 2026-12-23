@@ -4,8 +4,13 @@ The full feature list, grouped by area, with the version each feature arrived in
 
 Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This page lists what Kōrero adds.
 
-## Since the trust release (v1.56–v1.59)
+## Since the trust release (v1.56–v1.60)
 
+- **Undo a cancelled dictation** (v1.60), from the pill or the tray menu, for ten seconds. It is held in memory only and is gone when the next dictation starts.
+- **Words that outlive their recording** (v1.60). History can keep the text for 30 days, 90 days, a year or until you delete it, and you can search all of it. Everything stays on the computer. If Kōrero ever had to set a damaged history aside, that file (`history.db.unreadable-…` in the app's data folder) still holds the old text until you delete it.
+- **Note dictations are kept until they are written out** (v1.60). One that failed waits at the top of Notes.
+- **The pill names a stand-in microphone** (v1.60) when the one you chose isn't connected, and says when a microphone doesn't start.
+- **Quit asks during a meeting** (v1.60), from the tray menu only.
 - **Dictate while Kōrero is busy** (v1.59). A dictation made while a call is being rebuilt or a file is importing waits its turn and is then pasted. If it was ready late and you have moved to another window, the words are copied for you to paste, and the pill says so.
 - **A microphone that disconnects doesn't lose your words** (v1.59). Kōrero finishes the dictation with what you had already said.
 - **The pill says why a dictation gave no text** (v1.59): it failed and the audio is in History, no speech was heard, the microphone disconnected, or a meeting is being recorded.

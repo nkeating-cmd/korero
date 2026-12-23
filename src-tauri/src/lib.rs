@@ -32,6 +32,7 @@ mod input;
 mod learning; // Kōrero 1.52 (B14): mishearings learnt from the user's corrections
 mod llm_client;
 mod local_runtime; // Kōrero 1.49 (D-014): Kōrero's own Ollama
+mod note_recordings; // Kōrero 1.60: a note dictation's audio, until its words are safe
 mod notes_parts; // Kōrero 1.44: long meetings read in parts
 mod ollama_chat; // Kōrero 1.43: native Ollama chat with a sized context
 mod managers;
@@ -283,9 +284,12 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 // Use centralized cancellation that handles all operations
                 cancel_current_operation(app);
             }
-            "quit" => {
-                app.exit(0);
+            "undo_cancel" => {
+                if let Some(c) = app.try_state::<TranscriptionCoordinator>() {
+                    c.notify_undo_cancel(true);
+                }
             }
+            "quit" => tray::quit(app),
             id if id.starts_with("model_select:") => {
                 let model_id = id.strip_prefix("model_select:").unwrap().to_string();
                 let current_model = settings::get_settings(app).selected_model;
@@ -598,6 +602,7 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             // Kōrero fork (v1.19.3): overlay "stop" button finishes a latched
             // recording (stop + transcribe), distinct from cancel/discard.
             transcription_coordinator::finish_active_recording,
+            transcription_coordinator::undo_cancel_dictation, // Kōrero 1.60
             commands::is_portable,
             commands::get_app_dir_path,
             commands::get_app_settings,
@@ -643,6 +648,9 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             commands::notes::note_start_dictation,
             commands::notes::note_stop_dictation,
             commands::notes::note_cancel_dictation,
+            commands::notes::note_recordings, // Kōrero 1.60
+            commands::notes::note_retry_recording, // Kōrero 1.60
+            commands::notes::note_delete_recording, // Kōrero 1.60
             // Kōrero fork (v1.12.0): crash-report controls.
             crash::set_save_crash_reports,
             crash::open_crash_reports_dir,
@@ -702,6 +710,8 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::tidy_history_entry_reo, // Kōrero (v1.40.0, M5)
             commands::history::update_history_limit,
             commands::history::update_recording_retention_period,
+            commands::history::search_history_entries, // Kōrero 1.60
+            commands::history::set_history_words_days, // Kōrero 1.60
             commands::ollama::pull_ollama_model,
             commands::ollama::check_ollama_connection,
             commands::ollama::cancel_ollama_pull, // Kōrero 1.43
@@ -1102,6 +1112,16 @@ pub fn run(cli_args: CliArgs) {
             asset_scope::allow_at_startup(&app_handle);
 
             initialize_core_logic(&app_handle);
+            // Kōrero 1.60: words have an age limit too, and it holds for someone who has
+            // stopped dictating. An eval run leaves everything alone.
+            if !cli_args.is_eval() {
+                let history = app.state::<Arc<HistoryManager>>().inner().clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = history.cleanup_old_entries() {
+                        log::warn!("History clean-up at startup failed: {e}");
+                    }
+                });
+            }
 
             // Kōrero (v1.40.0, M1b): evaluation run — no tray, no window; run
             // the harness on a std thread (block_on bridges the async import

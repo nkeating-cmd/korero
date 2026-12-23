@@ -32,6 +32,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The speech engine compiles for the processor that builds it. A build cached by one
+  # runner then died on another ("illegal instruction"). Off means any PC with AVX2.
+  GGML_NATIVE: "OFF"
 
 jobs:
   # Fails the build on any RustSec advisory or high/critical npm advisory that
@@ -133,6 +136,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
+          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST GGML"
 
       - name: Frontend install + typecheck + build
         run: |
@@ -159,6 +163,29 @@ jobs:
       - name: cargo test
         working-directory: src-tauri
         run: cargo test --locked
+
+      # Kōrero 1.60: no test starts the whole app, so a build that closed itself
+      # within a second of opening passed every check. Runs from a portable
+      # folder of its own; a debug build has no pages to show, only the backend.
+      - name: The app starts and stays open
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          cargo build --locked --bin korero
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          (Get-CimInstance Win32_Processor).Name
+          $dir = "target\debug"
+          Set-Content "$dir\portable" "Handy Portable Mode" -NoNewline
+          $app = Start-Process "$dir\korero.exe" -PassThru -RedirectStandardError start.err -RedirectStandardOutput start.out
+          $null = $app.Handle
+          $closed = $app.WaitForExit(30000)
+          $log = "$dir\Data\logs\korero.log"
+          Get-Content start.err, $log -ErrorAction SilentlyContinue | Select-Object -Last 60
+          Select-String start.err -Pattern "panicked at" -Context 0,2
+          if ($closed) { Write-Error "Korero closed by itself (exit $($app.ExitCode))"; exit 1 }
+          Stop-Process -Id $app.Id -Force
+          if (-not (Select-String $log -Pattern "Model pre-warm initiated" -Quiet)) { Write-Error "Startup never finished"; exit 1 }
+          Remove-Item "$dir\portable", "$dir\Data" -Recurse -Force -ErrorAction SilentlyContinue
 
   release:
     # On v* tags. Korero (v1.19.3): the signed build runs ONLY when the updater

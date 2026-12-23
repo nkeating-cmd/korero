@@ -219,6 +219,7 @@ pub(crate) const ANY_WINDOW_COMMANDS: &[&str] = &[
     // The overlay (src/overlay/RecordingOverlay.tsx, src/i18n/index.ts).
     "cancel_operation",
     "finish_active_recording",
+    "undo_cancel_dictation",
     "get_app_settings",
     "show_main_window_command",
     // Reads that change nothing.
@@ -355,6 +356,7 @@ mod main_window_guard_tests {
         for c in [
             "cancel_operation",
             "finish_active_recording",
+            "undo_cancel_dictation",
             "get_app_settings",
             "show_main_window_command",
         ] {

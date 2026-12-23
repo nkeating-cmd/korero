@@ -1,3 +1,4 @@
+use crate::managers::audio::AudioRecordingManager;
 use crate::managers::history::{HistoryEntry, HistoryManager};
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::TranscriptionManager;
@@ -86,6 +87,39 @@ pub fn get_icon_path(theme: AppTheme, state: TrayIconState) -> &'static str {
     }
 }
 
+/// Kōrero 1.60: Quit in the tray menu. During a meeting it asks first, because the
+/// meeting ends there. Only here: when Windows shuts down, nothing may stand in the way.
+pub fn quit(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    static ASKING: AtomicBool = AtomicBool::new(false);
+
+    if !crate::meeting::is_meeting_active() {
+        app.exit(0);
+        return;
+    }
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let strings = get_tray_translations(Some(settings::get_settings(app).app_language));
+    let handle = app.clone();
+    app.dialog()
+        .message(strings.quit_meeting_text)
+        .title(strings.quit_meeting_title)
+        .kind(MessageDialogKind::Warning)
+        // Closing the question, or Escape, counts as the second button.
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            strings.quit_meeting_quit,
+            strings.quit_meeting_stay,
+        ))
+        .show(move |quit| {
+            ASKING.store(false, Ordering::SeqCst);
+            if quit {
+                handle.exit(0);
+            }
+        });
+}
+
 pub fn change_tray_icon(app: &AppHandle, icon: TrayIconState) {
     let tray = app.state::<TrayIcon>();
     let theme = get_current_theme(app);
@@ -114,6 +148,16 @@ pub fn change_tray_icon(app: &AppHandle, icon: TrayIconState) {
 
     // Update menu based on state
     update_tray_menu(app, &icon, None);
+}
+
+/// Rebuild the menu if nothing is going on, to drop a line that no longer applies.
+pub fn refresh_idle_menu(app: &AppHandle) {
+    let recording = app
+        .try_state::<Arc<AudioRecordingManager>>()
+        .is_some_and(|a| a.is_recording());
+    if !recording {
+        update_tray_menu(app, &TrayIconState::Idle, None);
+    }
 }
 
 pub fn tray_tooltip() -> String {
@@ -257,7 +301,7 @@ fn update_tray_menu_inner(
                 PredefinedMenuItem::separator(app)?,
                 PredefinedMenuItem::separator(app)?,
             );
-            Menu::with_items(
+            let menu = Menu::with_items(
                 app,
                 &[
                     &version_i, &s1,
@@ -266,7 +310,22 @@ fn update_tray_menu_inner(
                     &settings_i, &check_updates_i, &s4,
                     &quit_i,
                 ],
-            )?
+            )?;
+            // Kōrero 1.60: the same Undo as on the pill, for when the pill is off.
+            let can_undo = app
+                .try_state::<Arc<AudioRecordingManager>>()
+                .is_some_and(|a| a.can_undo_cancel());
+            if can_undo {
+                let undo_i = MenuItem::with_id(
+                    app,
+                    "undo_cancel",
+                    &strings.undo_cancel,
+                    true,
+                    None::<&str>,
+                )?;
+                menu.insert(&undo_i, 2)?;
+            }
+            menu
         }
     };
 
@@ -341,6 +400,7 @@ mod tests {
             post_process_prompt: None,
             post_process_requested: false,
             post_process_failure: None,
+            has_audio: true,
         }
     }
 

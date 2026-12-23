@@ -440,6 +440,19 @@ mod tests {
 
     const TEN_MIN: Duration = Duration::from_secs(600);
 
+    /// Kōrero 1.60 (B-158-04): `latest.json` isn't signed, so it could call an old,
+    /// properly signed installer a new version. The version inside the signature has to
+    /// match. Releases from 1.58.0 carry one; anything older is refused.
+    #[test]
+    fn an_old_release_can_not_be_offered_as_a_new_one() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let updater: tauri_plugin_updater::Config =
+            serde_json::from_value(conf["plugins"]["updater"].clone()).unwrap();
+        assert!(updater.require_signed_version);
+        assert!(!updater.allow_downgrades);
+    }
+
     #[test]
     fn only_a_policy_value_of_one_turns_auto_install_off() {
         assert!(policy_disables_auto_install(Some(1)));

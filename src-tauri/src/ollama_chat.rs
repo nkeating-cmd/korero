@@ -450,7 +450,7 @@ pub(crate) async fn read_bounded(resp: reqwest::Response, cap: usize) -> Result<
 /// The context the model is loaded with right now, if any (`/api/ps`).
 /// Never fails: anything unexpected is `None`.
 pub async fn loaded_context(base: &str, model: &str) -> Option<u32> {
-    let client = crate::llm_client::direct_to_loopback(reqwest::Client::builder(), base)
+    let client = crate::llm_client::ai_client(base)
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(2))
         .build()
@@ -503,7 +503,7 @@ fn client(
 ) -> Result<reqwest::Client, String> {
     let headers = crate::llm_client::build_headers(provider, api_key)?;
     let mut b =
-        crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &provider.base_url)
+        crate::llm_client::ai_client(&provider.base_url)
             .default_headers(headers)
             .connect_timeout(CONNECT_TIMEOUT);
     b = match limit {
@@ -615,6 +615,9 @@ async fn send_sized(
         let status = resp.status().as_u16();
         if (200..300).contains(&status) {
             return Ok(Outcome::Done(resp));
+        }
+        if resp.status().is_redirection() {
+            return Err(crate::llm_client::REDIRECTED.to_string());
         }
         let text = read_bounded(resp, SMALL_BODY).await.unwrap_or_default();
         log::warn!("ollama_chat: HTTP {status} ({} bytes)", text.len());
@@ -828,7 +831,7 @@ pub async fn warm(base_url: &str, model: &str, prompt_tokens: u32, num_predict: 
         "stream": false,
         "options": {"num_ctx": num_ctx}
     });
-    let Ok(client) = crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &base)
+    let Ok(client) = crate::llm_client::ai_client(&base)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(WARM_LIMIT)
         .build()

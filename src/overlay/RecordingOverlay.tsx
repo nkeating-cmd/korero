@@ -1,7 +1,7 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Mic, Cpu, Loader2, X, Lock, ClipboardCheck, TriangleAlert, Clock } from "lucide-react";
+import { Mic, Cpu, Loader2, X, Lock, ClipboardCheck, TriangleAlert, Clock, Undo2 } from "lucide-react";
 import "./RecordingOverlay.css";
 import { commands } from "@/bindings";
 import i18n, { syncLanguageFromSettings } from "@/i18n";
@@ -22,6 +22,8 @@ const PLAIN_NOTICES = {
   "notice-mic-lost": "overlay.micLost",
   "notice-in-meeting": "overlay.inMeeting",
   "notice-late-copied": "overlay.lateCopied",
+  "notice-no-start": "overlay.noStart",
+  "notice-note-recording": "overlay.noteRecording",
 } as const;
 const plainNotice = (s: OverlayState): string | undefined => (PLAIN_NOTICES as Record<string, string>)[s];
 
@@ -37,6 +39,8 @@ type OverlayState =
   // went in as spoken; the clean-up carries on and, if it succeeds, is filed on
   // the dictation's History entry. Says only what is true when it shows.
   | "notice-cleanup-late"
+  // Kōrero 1.60: cancelled, with ten seconds to change your mind.
+  | "notice-cancelled"
   // Kōrero 1.59: a dictation that gave no text always says why.
   | keyof typeof PLAIN_NOTICES;
 
@@ -83,6 +87,8 @@ const RecordingOverlay: React.FC = () => {
   // Kōrero 1.42: what the pill says about itself.
   const [nz, setNz] = useState(false);
   const [promptName, setPromptName] = useState<string | null>(null);
+  // Kōrero 1.60: named for a few seconds when the chosen microphone is missing.
+  const [micName, setMicName] = useState<string | null>(null);
   const startedAtRef = useRef<number | null>(null);
   const visibleRef = useRef(false);
   const stateRef = useRef<OverlayState>("recording");
@@ -134,7 +140,12 @@ const RecordingOverlay: React.FC = () => {
         listen<string | null>("overlay-prompt", (event) => {
           setPromptName(event.payload?.trim() || null);
         }),
+        listen<string>("overlay-microphone", (event) => {
+          // Windows says "Microphone (BRIO)": the part in brackets tells them apart.
+          setMicName(/\((.+)\)\s*$/.exec(event.payload)?.[1] ?? event.payload);
+        }),
         listen("hide-overlay", () => {
+          setMicName(null);
           visibleRef.current = false;
           startedAtRef.current = null;
           setIsVisible(false);
@@ -162,6 +173,12 @@ const RecordingOverlay: React.FC = () => {
       unlisteners.forEach((u) => u());
     };
   }, []);
+
+  useEffect(() => {
+    if (!micName) return;
+    const t = window.setTimeout(() => setMicName(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [micName]);
 
   // The hands-free clock ticks once a second while it is showing.
   useEffect(() => {
@@ -242,6 +259,7 @@ const RecordingOverlay: React.FC = () => {
   //   notice-no-mic      warning    | "No microphone found"     | Fix
   //   notice-mic-denied  warning    | "Microphone is blocked"   | Fix
   //   notice-cleanup-late clock     | "Pasted as spoken · clean-up continues" | —
+  //   notice-cancelled   undo       | "Dictation cancelled"     | Undo
   //   PLAIN_NOTICES      warning    | one line, see above      | Fix for a lost mic
   const elapsed = startedAtRef.current ? (Date.now() - startedAtRef.current) / 1000 : 0;
   const notice = state.startsWith("notice-");
@@ -272,13 +290,21 @@ const RecordingOverlay: React.FC = () => {
         {(state === "notice-no-mic" || state === "notice-mic-denied" || plainNotice(state)) && (
           <TriangleAlert className="state-icon notice-icon" size={15} strokeWidth={2} aria-hidden="true" />
         )}
+        {state === "notice-cancelled" && (
+          <Undo2 className="state-icon" size={15} strokeWidth={2} aria-hidden="true" />
+        )}
         {state === "notice-cleanup-late" && (
           <Clock className="state-icon notice-icon" size={15} strokeWidth={2} aria-hidden="true" />
         )}
       </div>
 
       <div className="overlay-middle">
-        {state === "recording" && (
+        {isRecordingState(state) && micName && (
+          <span className="pill-label notice-label" role="status">
+            {t("overlay.usingMicrophone", { name: micName })}
+          </span>
+        )}
+        {state === "recording" && !micName && (
           <>
             <div className="bars-container" aria-label="Recording audio levels">
               {levels.map((v, i) => (
@@ -300,7 +326,7 @@ const RecordingOverlay: React.FC = () => {
             )}
           </>
         )}
-        {state === "recording-latched" && (
+        {state === "recording-latched" && !micName && (
           <span className="pill-label">
             {t("overlay.lockedOn")} · <span className="pill-clock">{fmtClock(elapsed)}</span>
           </span>
@@ -323,6 +349,7 @@ const RecordingOverlay: React.FC = () => {
         {state === "notice-cleanup-late" && (
           <span className="pill-label notice-label">{t("overlay.cleanupLate")}</span>
         )}
+        {state === "notice-cancelled" && <span className="pill-label">{t("overlay.cancelled")}</span>}
         {plainNotice(state) && <span className="pill-label notice-label">{t(plainNotice(state)!)}</span>}
       </div>
 
@@ -349,7 +376,17 @@ const RecordingOverlay: React.FC = () => {
             <X size={13} strokeWidth={2.6} />
           </button>
         )}
-        {(state === "notice-no-mic" || state === "notice-mic-denied" || state === "notice-mic-lost") && (
+        {state === "notice-cancelled" && (
+          <button
+            type="button"
+            className="pill-text-button"
+            onClick={() => commands.undoCancelDictation()}
+            title={t("overlay.undoHint")}
+          >
+            {t("overlay.undo")}
+          </button>
+        )}
+        {(state === "notice-no-mic" || state === "notice-mic-denied" || state === "notice-mic-lost" || state === "notice-no-start") && (
           <button type="button" className="pill-text-button pill-fix" onClick={fix} title={t("overlay.fixHint")}>
             {t("overlay.fix")}
           </button>

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::cleanup_failure::CleanupFailReason;
+use crate::settings::RecordingRetentionPeriod;
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use tauri::AppHandle;
@@ -70,6 +72,129 @@ pub struct HistoryEntry {
     pub post_process_requested: bool,
     /// Kōrero 1.49: why there is no clean-up, when one was asked for.
     pub post_process_failure: Option<CleanupFailReason>,
+    /// Kōrero 1.60: the recording is still there to play or transcribe again.
+    /// Looked up, not stored: the words can be kept after it has gone.
+    pub has_audio: bool,
+}
+
+/// Which recordings to keep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KeepRecordings {
+    All,
+    Newest(usize),
+    Since(i64),
+}
+
+impl KeepRecordings {
+    fn from_settings(period: RecordingRetentionPeriod, limit: usize, now: i64) -> Self {
+        const DAY: i64 = 24 * 60 * 60;
+        match period {
+            RecordingRetentionPeriod::Never => Self::All,
+            RecordingRetentionPeriod::PreserveLimit => Self::Newest(limit),
+            RecordingRetentionPeriod::Days3 => Self::Since(now - 3 * DAY),
+            RecordingRetentionPeriod::Weeks2 => Self::Since(now - 14 * DAY),
+            RecordingRetentionPeriod::Months3 => Self::Since(now - 90 * DAY),
+        }
+    }
+}
+
+/// An entry without a star, as clean-up sees it.
+#[derive(Clone, Debug)]
+struct CleanupRow {
+    id: i64,
+    file_name: String,
+    timestamp: i64,
+    /// Transcribing failed, so without its recording there is nothing left to keep.
+    wordless: bool,
+    has_recording: bool,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct CleanupPlan {
+    recordings: Vec<String>,
+    entries: Vec<i64>,
+    /// Entries that lose their recording and keep their words.
+    words_kept: Vec<i64>,
+}
+
+/// What to delete. `rows` newest first; entries with a star are never among them.
+fn plan_cleanup(
+    rows: &[CleanupRow],
+    recordings: KeepRecordings,
+    words_days: Option<u32>,
+    now: i64,
+) -> CleanupPlan {
+    let mut plan = CleanupPlan::default();
+    let mut counted = 0;
+    for row in rows {
+        // Before 1.60, and still if the person wants it so, the limit counts entries.
+        // Once words outlive recordings it counts recordings.
+        let counts = words_days.is_none() || row.has_recording;
+        let too_old = counts
+            && match recordings {
+                KeepRecordings::All => false,
+                KeepRecordings::Newest(n) => counted >= n,
+                KeepRecordings::Since(t) => row.timestamp < t,
+            };
+        counted += usize::from(counts);
+        if too_old && row.has_recording {
+            plan.recordings.push(row.file_name.clone());
+        }
+        let entry_goes = match words_days {
+            None => too_old,
+            Some(days) => {
+                // Never the words before the recording.
+                (too_old || !row.has_recording)
+                    && (row.wordless
+                        || (days > 0 && row.timestamp < now - i64::from(days) * 24 * 60 * 60))
+            }
+        };
+        if entry_goes {
+            plan.entries.push(row.id);
+        } else if too_old {
+            plan.words_kept.push(row.id);
+        }
+    }
+    plan
+}
+
+/// Lower case, macrons off: people and speech engines both leave them out.
+fn fold_for_search(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'ā' => 'a',
+            'ē' => 'e',
+            'ī' => 'i',
+            'ō' => 'o',
+            'ū' => 'u',
+            c => c,
+        })
+        .collect()
+}
+
+/// Kōrero 1.60: have SQLite write zeroes over what is deleted. Without it a deleted
+/// dictation stays readable in the file until the space is used again.
+fn overwrite_deleted(conn: &Connection) {
+    if let Err(e) = conn.query_row("PRAGMA secure_delete=ON", [], |r| r.get::<_, i64>(0)) {
+        log::warn!("Could not turn on secure deletion for History: {e}");
+    }
+}
+
+/// Marks a database that `clear_old_deletions` has been through. The number means
+/// nothing else, and every version of Kōrero leaves it alone.
+const CLEARED: i32 = 160;
+
+/// Kōrero 1.60, once per database: clear what was deleted before `overwrite_deleted`.
+fn clear_old_deletions(conn: &Connection) -> rusqlite::Result<bool> {
+    let mark: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
+    if mark == CLEARED {
+        return Ok(false);
+    }
+    conn.execute_batch("VACUUM")?;
+    conn.pragma_update(None, "application_id", CLEARED)?;
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(true)
 }
 
 pub struct HistoryManager {
@@ -172,6 +297,14 @@ impl HistoryManager {
             debug!("Database already at latest version {}", version_after);
         }
 
+        overwrite_deleted(&conn);
+        match clear_old_deletions(&conn) {
+            Ok(true) => info!("Cleared deleted dictations from the History file"),
+            Ok(false) => {}
+            // Tried again next time.
+            Err(e) => log::warn!("Could not clear old deletions from History: {e}"),
+        }
+
         Ok(())
     }
 
@@ -268,6 +401,7 @@ impl HistoryManager {
     fn get_connection(&self) -> Result<Connection> {
         let conn = Connection::open(&self.db_path)?;
         conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
+        overwrite_deleted(&conn);
         Ok(conn)
     }
 
@@ -285,6 +419,8 @@ impl HistoryManager {
             post_process_failure: row
                 .get::<_, Option<String>>("post_process_failure")?
                 .map(|s| CleanupFailReason::from_db(&s)),
+            // Filled in by `with_audio`: the database doesn't know.
+            has_audio: false,
         })
     }
 
@@ -343,15 +479,23 @@ impl HistoryManager {
             post_process_prompt,
             post_process_requested,
             post_process_failure,
+            has_audio: true,
         };
 
         debug!("Saved history entry with id {}", entry.id);
 
-        self.cleanup_old_entries()?;
+        // The dictation is saved whatever happens here, so say so.
+        if let Err(e) = self.cleanup_old_entries() {
+            error!("History clean-up failed: {e}");
+        }
 
-        // Emit typed event for real-time frontend updates
+        // Emit typed event for real-time frontend updates. Clean-up may have taken the
+        // recording, or the entry too, when none are to be kept.
+        let Ok(now) = Self::entry_by_id_with_conn(&conn, entry.id) else {
+            return Ok(entry);
+        };
         if let Err(e) = (HistoryUpdatePayload::Added {
-            entry: entry.clone(),
+            entry: self.with_audio(now),
         })
         .emit(&self.app_handle)
         {
@@ -398,6 +542,7 @@ impl HistoryManager {
                 params![id],
                 Self::map_history_entry,
             )?;
+        let entry = self.with_audio(entry);
 
         debug!("Updated transcription for history entry {}", id);
 
@@ -412,124 +557,143 @@ impl HistoryManager {
         Ok(entry)
     }
 
+    /// Delete what the settings say is too old: recordings, and since 1.60 the words
+    /// separately, later.
     pub fn cleanup_old_entries(&self) -> Result<()> {
-        let retention_period = crate::settings::get_recording_retention_period(&self.app_handle);
-
-        match retention_period {
-            crate::settings::RecordingRetentionPeriod::Never => {
-                // Don't delete anything
-                return Ok(());
-            }
-            crate::settings::RecordingRetentionPeriod::PreserveLimit => {
-                // Use the old count-based logic with history_limit
-                let limit = crate::settings::get_history_limit(&self.app_handle);
-                return self.cleanup_by_count(limit);
-            }
-            _ => {
-                // Use time-based logic
-                return self.cleanup_by_time(retention_period);
-            }
+        let settings = crate::settings::get_settings(&self.app_handle);
+        let now = Utc::now().timestamp();
+        let recordings =
+            KeepRecordings::from_settings(settings.recording_retention_period, settings.history_limit, now);
+        if recordings == KeepRecordings::All && settings.history_words_days.unwrap_or(0) == 0 {
+            return Ok(());
         }
-    }
-
-    fn delete_entries_and_files(&self, entries: &[(i64, String)]) -> Result<usize> {
-        if entries.is_empty() {
-            return Ok(0);
-        }
-
         let conn = self.get_connection()?;
-        let mut deleted_count = 0;
+        let present = self.recordings_present()?;
+        let plan = plan_cleanup(
+            &Self::unsaved_rows(&conn, &present)?,
+            recordings,
+            settings.history_words_days,
+            now,
+        );
 
-        for (id, file_name) in entries {
-            // Delete database entry
+        let mut deleted_files = 0;
+        for file_name in &plan.recordings {
+            match fs::remove_file(self.recordings_dir.join(file_name)) {
+                Ok(()) => deleted_files += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => error!("Failed to delete WAV file {}: {}", file_name, e),
+            }
+        }
+        for id in &plan.entries {
             conn.execute(
                 "DELETE FROM transcription_history WHERE id = ?1",
                 params![id],
             )?;
+            let _ = (HistoryUpdatePayload::Deleted { id: *id }).emit(&self.app_handle);
+        }
+        // Tell an open History page that these have no recording to play any more.
+        for id in &plan.words_kept {
+            if let Ok(entry) = Self::entry_by_id_with_conn(&conn, *id) {
+                let _ = (HistoryUpdatePayload::Updated {
+                    entry: self.with_audio(entry),
+                })
+                .emit(&self.app_handle);
+            }
+        }
+        if deleted_files > 0 || !plan.entries.is_empty() {
+            debug!(
+                "History clean-up: {} recordings and {} entries deleted",
+                deleted_files,
+                plan.entries.len()
+            );
+        }
+        Ok(())
+    }
 
-            // Delete WAV file
-            let file_path = self.recordings_dir.join(file_name);
-            if file_path.exists() {
-                if let Err(e) = fs::remove_file(&file_path) {
-                    error!("Failed to delete WAV file {}: {}", file_name, e);
-                } else {
-                    debug!("Deleted old WAV file: {}", file_name);
-                    deleted_count += 1;
+    /// Names of the recordings on disk, read once rather than asked for per entry.
+    fn recordings_present(&self) -> Result<HashSet<String>> {
+        Ok(fs::read_dir(&self.recordings_dir)?
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect())
+    }
+
+    /// Entries without a star, newest first.
+    fn unsaved_rows(conn: &Connection, present: &HashSet<String>) -> Result<Vec<CleanupRow>> {
+        let mut stmt = conn.prepare(
+            "SELECT id, file_name, timestamp,
+                    trim(transcription_text, ' ' || char(9) || char(10) || char(13)) = '' AS wordless
+               FROM transcription_history
+              WHERE saved = 0
+              ORDER BY timestamp DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let file_name: String = row.get("file_name")?;
+            Ok(CleanupRow {
+                id: row.get("id")?,
+                has_recording: present.contains(&file_name),
+                file_name,
+                timestamp: row.get("timestamp")?,
+                wordless: row.get("wordless")?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn with_audio(&self, mut entry: HistoryEntry) -> HistoryEntry {
+        entry.has_audio = self.recordings_dir.join(&entry.file_name).is_file();
+        entry
+    }
+
+    fn entry_by_id_with_conn(conn: &Connection, id: i64) -> rusqlite::Result<HistoryEntry> {
+        conn.query_row(
+            "SELECT id, file_name, timestamp, saved, title, transcription_text, post_processed_text, post_process_prompt, post_process_requested, post_process_failure
+             FROM transcription_history WHERE id = ?1",
+            params![id],
+            Self::map_history_entry,
+        )
+    }
+
+    /// Kōrero 1.60: entries that contain every word of `query`, newest first. Capitals
+    /// and macrons don't matter, so "maori" finds "Māori".
+    pub fn search_entries(&self, query: &str, limit: usize) -> Result<Vec<HistoryEntry>> {
+        let conn = self.get_connection()?;
+        let found = Self::search_entries_with_conn(&conn, query, limit)?;
+        Ok(found.into_iter().map(|e| self.with_audio(e)).collect())
+    }
+
+    fn search_entries_with_conn(
+        conn: &Connection,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<HistoryEntry>> {
+        let words: Vec<String> = fold_for_search(query)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, file_name, timestamp, saved, title, transcription_text, post_processed_text, post_process_prompt, post_process_requested, post_process_failure
+             FROM transcription_history ORDER BY id DESC",
+        )?;
+        let mut found = Vec::new();
+        for entry in stmt.query_map([], Self::map_history_entry)? {
+            let entry = entry?;
+            let text = fold_for_search(&format!(
+                "{} {}",
+                entry.transcription_text,
+                entry.post_processed_text.as_deref().unwrap_or("")
+            ));
+            if words.iter().all(|w| text.contains(w.as_str())) {
+                found.push(entry);
+                if found.len() >= limit {
+                    break;
                 }
             }
         }
-
-        Ok(deleted_count)
-    }
-
-    fn cleanup_by_count(&self, limit: usize) -> Result<()> {
-        let conn = self.get_connection()?;
-
-        // Get all entries that are not saved, ordered by timestamp desc
-        let mut stmt = conn.prepare(
-            "SELECT id, file_name FROM transcription_history WHERE saved = 0 ORDER BY timestamp DESC"
-        )?;
-
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, i64>("id")?, row.get::<_, String>("file_name")?))
-        })?;
-
-        let mut entries: Vec<(i64, String)> = Vec::new();
-        for row in rows {
-            entries.push(row?);
-        }
-
-        if entries.len() > limit {
-            let entries_to_delete = &entries[limit..];
-            let deleted_count = self.delete_entries_and_files(entries_to_delete)?;
-
-            if deleted_count > 0 {
-                debug!("Cleaned up {} old history entries by count", deleted_count);
-            }
-        }
-
-        Ok(())
-    }
-
-    fn cleanup_by_time(
-        &self,
-        retention_period: crate::settings::RecordingRetentionPeriod,
-    ) -> Result<()> {
-        let conn = self.get_connection()?;
-
-        // Calculate cutoff timestamp (current time minus retention period)
-        let now = Utc::now().timestamp();
-        let cutoff_timestamp = match retention_period {
-            crate::settings::RecordingRetentionPeriod::Days3 => now - (3 * 24 * 60 * 60), // 3 days in seconds
-            crate::settings::RecordingRetentionPeriod::Weeks2 => now - (2 * 7 * 24 * 60 * 60), // 2 weeks in seconds
-            crate::settings::RecordingRetentionPeriod::Months3 => now - (3 * 30 * 24 * 60 * 60), // 3 months in seconds (approximate)
-            _ => unreachable!("Should not reach here"),
-        };
-
-        // Get all unsaved entries older than the cutoff timestamp
-        let mut stmt = conn.prepare(
-            "SELECT id, file_name FROM transcription_history WHERE saved = 0 AND timestamp < ?1",
-        )?;
-
-        let rows = stmt.query_map(params![cutoff_timestamp], |row| {
-            Ok((row.get::<_, i64>("id")?, row.get::<_, String>("file_name")?))
-        })?;
-
-        let mut entries_to_delete: Vec<(i64, String)> = Vec::new();
-        for row in rows {
-            entries_to_delete.push(row?);
-        }
-
-        let deleted_count = self.delete_entries_and_files(&entries_to_delete)?;
-
-        if deleted_count > 0 {
-            debug!(
-                "Cleaned up {} old history entries based on retention period",
-                deleted_count
-            );
-        }
-
-        Ok(())
+        Ok(found)
     }
 
     pub async fn get_history_entries(
@@ -586,6 +750,7 @@ impl HistoryManager {
             entries.pop();
         }
 
+        let entries = entries.into_iter().map(|e| self.with_audio(e)).collect();
         Ok(PaginatedHistory { entries, has_more })
     }
 
@@ -683,7 +848,8 @@ impl HistoryManager {
     ) -> Result<Option<HistoryEntry>> {
         let conn = self.get_connection()?;
         let entry =
-            Self::set_late_post_process_with_conn(&conn, id, &text, prompt.as_deref(), spoken)?;
+            Self::set_late_post_process_with_conn(&conn, id, &text, prompt.as_deref(), spoken)?
+                .map(|e| self.with_audio(e));
         if let Some(entry) = &entry {
             if let Err(e) = (HistoryUpdatePayload::Updated {
                 entry: entry.clone(),
@@ -744,6 +910,7 @@ impl HistoryManager {
             params![id],
             Self::map_history_entry,
         ) {
+            let entry = self.with_audio(entry);
             let _ = (HistoryUpdatePayload::Updated { entry }).emit(&self.app_handle);
         }
         Ok(())
@@ -840,6 +1007,7 @@ impl HistoryManager {
             params![id],
             Self::map_history_entry,
         )?;
+        let entry = self.with_audio(entry);
 
         debug!("Updated post_processed_text for history entry {}", id);
 
@@ -878,7 +1046,7 @@ impl HistoryManager {
 
         let entry = stmt.query_row([id], Self::map_history_entry).optional()?;
 
-        Ok(entry)
+        Ok(entry.map(|e| self.with_audio(e)))
     }
 
     pub async fn delete_entry(&self, id: i64) -> Result<()> {
@@ -972,6 +1140,155 @@ mod tests {
             ],
         )
         .expect("insert history entry");
+    }
+
+    const DAY: i64 = 24 * 60 * 60;
+
+    /// `ages` in days, newest first; every one has its recording and words.
+    fn rows(ages: &[i64], now: i64) -> Vec<CleanupRow> {
+        ages.iter()
+            .enumerate()
+            .map(|(i, age)| CleanupRow {
+                id: i as i64 + 1,
+                file_name: format!("{}.wav", i + 1),
+                timestamp: now - age * DAY,
+                wordless: false,
+                has_recording: true,
+            })
+            .collect()
+    }
+
+    /// The bug: the sixth dictation deleted the words of the first with its audio.
+    #[test]
+    fn words_outlive_their_recording() {
+        let now = 1_000 * DAY;
+        let mut r = rows(&[0, 1, 2, 50, 100], now);
+        let keep = KeepRecordings::Newest(2);
+        let plan = plan_cleanup(&r, keep, Some(90), now);
+        assert_eq!(plan.recordings, ["3.wav", "4.wav", "5.wav"]);
+        assert_eq!(plan.entries, [5], "only the one past 90 days");
+        assert_eq!(plan.words_kept, [3, 4]);
+
+        // Next time those recordings are gone, and nothing more is deleted.
+        for row in &mut r[2..] {
+            row.has_recording = false;
+        }
+        assert_eq!(plan_cleanup(&r[..4], keep, Some(90), now), CleanupPlan::default());
+        assert_eq!(
+            plan_cleanup(&r, keep, Some(0), now),
+            CleanupPlan::default(),
+            "0 keeps words for good"
+        );
+    }
+
+    /// Someone who has not said yes keeps exactly what they had.
+    #[test]
+    fn without_a_yes_words_still_go_with_the_recording() {
+        let now = 1_000 * DAY;
+        let mut r = rows(&[0, 1, 2], now);
+        r[0].has_recording = false; // still counts towards the limit, as it did
+        let plan = plan_cleanup(&r, KeepRecordings::Newest(2), None, now);
+        assert_eq!(plan.entries, [3]);
+        assert_eq!(plan.recordings, ["3.wav"]);
+        let plan = plan_cleanup(&r, KeepRecordings::Since(now - DAY - 1), None, now);
+        assert_eq!(plan.entries, [3]);
+        assert_eq!(plan_cleanup(&r, KeepRecordings::All, None, now), CleanupPlan::default());
+    }
+
+    #[test]
+    fn a_failed_dictation_goes_with_its_recording_and_not_before() {
+        let now = 1_000 * DAY;
+        let mut r = rows(&[0, 1], now);
+        r[1].wordless = true;
+        let both = KeepRecordings::Newest(5);
+        assert_eq!(plan_cleanup(&r, both, Some(90), now), CleanupPlan::default());
+        let plan = plan_cleanup(&r, KeepRecordings::Newest(1), Some(90), now);
+        assert_eq!(plan.entries, [2]);
+    }
+
+    /// Recordings kept for good keep their words, however old.
+    #[test]
+    fn words_never_go_before_their_recording() {
+        let now = 1_000 * DAY;
+        let r = rows(&[0, 400], now);
+        assert_eq!(
+            plan_cleanup(&r, KeepRecordings::All, Some(90), now),
+            CleanupPlan::default()
+        );
+    }
+
+    #[test]
+    fn an_entry_with_a_star_is_not_even_looked_at() {
+        let conn = setup_conn();
+        insert_entry(&conn, 100, "plain", None);
+        insert_entry(&conn, 200, "starred", None);
+        insert_entry(&conn, 300, " \n ", None);
+        conn.execute("UPDATE transcription_history SET saved = 1 WHERE id = 2", [])
+            .unwrap();
+        let present = HashSet::from(["handy-100.wav".to_string()]);
+        let r = HistoryManager::unsaved_rows(&conn, &present).unwrap();
+        assert_eq!(r.iter().map(|x| x.id).collect::<Vec<_>>(), [3, 1]);
+        assert!(r[0].wordless && !r[0].has_recording);
+        assert!(!r[1].wordless && r[1].has_recording);
+    }
+
+    #[test]
+    fn search_ignores_capitals_and_macrons_and_needs_every_word() {
+        let conn = setup_conn();
+        insert_entry(&conn, 100, "Kia ora, te reo Māori hui on Friday", None);
+        insert_entry(&conn, 200, "as heard", Some("Taupō on Friday"));
+        let ids = |q: &str| {
+            HistoryManager::search_entries_with_conn(&conn, q, 10)
+                .unwrap()
+                .iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("maori"), [1]);
+        assert_eq!(ids("FRIDAY"), [2, 1]);
+        assert_eq!(ids("friday Taupo"), [2]);
+        assert_eq!(ids("māori taupō"), Vec::<i64>::new());
+        assert_eq!(ids("  "), Vec::<i64>::new());
+        assert_eq!(ids("100%"), Vec::<i64>::new());
+    }
+
+    /// Read the file itself: SQL can't see what is left in the free space.
+    #[test]
+    fn a_deleted_dictation_is_gone_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.db");
+        let has = |needle: &str| {
+            fs::read_dir(dir.path()).unwrap().flatten().any(|f| {
+                fs::read(f.path())
+                    .unwrap()
+                    .windows(needle.len())
+                    .any(|w| w == needle.as_bytes())
+            })
+        };
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA secure_delete=OFF; CREATE TABLE t (x TEXT);
+                 INSERT INTO t VALUES ('deleted before the update'), ('kept');
+                 DELETE FROM t WHERE x LIKE 'deleted%';",
+            )
+            .unwrap();
+        }
+        assert!(has("deleted before the update"), "the test can see it");
+        {
+            let conn = Connection::open(&path).unwrap();
+            overwrite_deleted(&conn);
+            assert!(clear_old_deletions(&conn).unwrap());
+            assert!(!clear_old_deletions(&conn).unwrap(), "once");
+            conn.execute_batch(
+                "INSERT INTO t VALUES ('deleted after the update');
+                 DELETE FROM t WHERE x LIKE 'deleted%';",
+            )
+            .unwrap();
+        }
+        assert!(!has("deleted before the update"));
+        assert!(!has("deleted after the update"));
+        assert!(has("kept"));
     }
 
     /// D-010: a late clean-up fills an entry that has none, keeps the words

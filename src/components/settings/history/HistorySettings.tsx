@@ -24,6 +24,7 @@ import {
   FolderOpen,
   Pencil,
   RotateCcw,
+  Search,
   Sparkles,
   Languages,
   Star,
@@ -45,6 +46,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { formatDateTime } from "@/utils/dateFormat";
 import { AudioPlayer } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
+import { Input } from "../../ui/Input";
 import { AddCorrectionInline, ClickableWords } from "../../ui/Corrections";
 import { cleanupOutcome } from "../../../lib/cleanupOutcome";
 import {
@@ -80,6 +82,9 @@ const IconButton: React.FC<{
 );
 
 const PAGE_SIZE = 30;
+
+/** Kōrero 1.60: what a yes to "Keep your words for longer?" sets (settings.rs). */
+const WORDS_DAYS = 90;
 
 const OpenRecordingsButton: React.FC<{
   onClick: () => void;
@@ -124,6 +129,10 @@ export const HistorySettings: React.FC = () => {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
+  // Kōrero 1.60: search. `found` is null when there is nothing to search for.
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<HistoryEntry[] | null>(null);
+  const [searchFailed, setSearchFailed] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const entriesRef = useRef<HistoryEntry[]>([]);
   const loadingRef = useRef(false);
@@ -163,6 +172,8 @@ export const HistorySettings: React.FC = () => {
     loadPage();
   }, [loadPage]);
 
+  const searching = found !== null || searchFailed;
+
   // Infinite scroll
   useEffect(() => {
     if (loading) return;
@@ -181,7 +192,35 @@ export const HistorySettings: React.FC = () => {
 
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [loading, hasMore, loadPage]);
+  }, [loading, hasMore, loadPage, searching]);
+
+  // Kōrero 1.60: search all of History, a moment after the typing stops.
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setFound(null);
+      setSearchFailed(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      let hits: HistoryEntry[] | null = null;
+      try {
+        const res = await commands.searchHistoryEntries(q);
+        if (res.status === "ok") hits = res.data;
+      } catch (error) {
+        console.error("History search failed:", error);
+      }
+      // A slow answer to an earlier query must not replace a newer one.
+      if (cancelled) return;
+      setFound(hits);
+      setSearchFailed(hits === null);
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
 
   // Real-time updates from transcription pipeline
   useEffect(() => {
@@ -193,6 +232,15 @@ export const HistorySettings: React.FC = () => {
         setEntries((prev) =>
           prev.map((e) => (e.id === payload.entry.id ? payload.entry : e)),
         );
+        setFound(
+          (prev) =>
+            prev?.map((e) => (e.id === payload.entry.id ? payload.entry : e)) ??
+            null,
+        );
+      } else if (payload.action === "deleted") {
+        // Kōrero 1.60: entries that clean-up deletes used to stay on the page.
+        setEntries((prev) => prev.filter((e) => e.id !== payload.id));
+        setFound((prev) => prev?.filter((e) => e.id !== payload.id) ?? null);
       }
     });
     return () => {
@@ -205,21 +253,19 @@ export const HistorySettings: React.FC = () => {
   // ---------------------------------------------------------------------------
 
   const toggleSaved = async (id: number) => {
+    const flip = (list: HistoryEntry[]) =>
+      list.map((e) => (e.id === id ? { ...e, saved: !e.saved } : e));
+    const flipBoth = () => {
+      setEntries(flip);
+      setFound((prev) => (prev ? flip(prev) : prev));
+    };
     // Optimistic
-    setEntries((prev) =>
-      prev.map((e) => (e.id === id ? { ...e, saved: !e.saved } : e)),
-    );
+    flipBoth();
     try {
       const result = await commands.toggleHistoryEntrySaved(id);
-      if (result.status !== "ok") {
-        setEntries((prev) =>
-          prev.map((e) => (e.id === id ? { ...e, saved: !e.saved } : e)),
-        );
-      }
+      if (result.status !== "ok") flipBoth();
     } catch {
-      setEntries((prev) =>
-        prev.map((e) => (e.id === id ? { ...e, saved: !e.saved } : e)),
-      );
+      flipBoth();
     }
   };
 
@@ -253,6 +299,7 @@ export const HistorySettings: React.FC = () => {
 
   const deleteAudioEntry = async (id: number) => {
     setEntries((prev) => prev.filter((e) => e.id !== id));
+    setFound((prev) => prev?.filter((e) => e.id !== id) ?? null);
     try {
       const result = await commands.deleteHistoryEntry(id);
       if (result.status !== "ok") loadPage();
@@ -270,7 +317,19 @@ export const HistorySettings: React.FC = () => {
   // LOOPBACK Ollama is running with a model selected — hidden, never disabled
   // (UX-SPEC 2). Probed once per page mount, not per card. "Local" is judged
   // by the URL, not the provider flag (SEC-02).
-  const { getSetting } = useSettings();
+  const { getSetting, refreshSettings } = useSettings();
+
+  // Kōrero 1.60: words used to be deleted with their recording, after five
+  // dictations. Keeping more private text is the person's choice, so ask, once.
+  const askAboutWords =
+    getSetting("history_words_asked") === false &&
+    getSetting("recording_retention_period") !== "never";
+  const answerKeepWords = async (days: number | null) => {
+    const res = await commands.setHistoryWordsDays(days);
+    if (res.status !== "ok") toast.error(res.error);
+    await refreshSettings();
+  };
+
   const [tidyReoAvailable, setTidyReoAvailable] = useState(false);
   useEffect(() => {
     let cancelled = false;
@@ -313,16 +372,32 @@ export const HistorySettings: React.FC = () => {
   // Optimistic update for inline corrections — event from Rust also arrives
   // but this prevents a visible flicker back to the old value first.
   const handleEntryUpdated = useCallback((updated: HistoryEntry) => {
-    setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+    const swap = (list: HistoryEntry[]) =>
+      list.map((e) => (e.id === updated.id ? updated : e));
+    setEntries(swap);
+    setFound((prev) => (prev ? swap(prev) : prev));
   }, []);
 
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
 
+  const shown = found ?? entries;
   let content: React.ReactNode;
 
-  if (loading) {
+  if (searchFailed) {
+    content = (
+      <div className="px-4 py-3 text-center text-text/60" role="status">
+        {t("settings.history.searchFailed")}
+      </div>
+    );
+  } else if (found && found.length === 0) {
+    content = (
+      <div className="px-4 py-3 text-center text-text/60" role="status">
+        {t("settings.history.searchNone", { query: query.trim() })}
+      </div>
+    );
+  } else if (loading) {
     content = (
       <div className="px-4 py-3 text-center text-text/60">
         {t("settings.history.loading")}
@@ -338,7 +413,7 @@ export const HistorySettings: React.FC = () => {
     content = (
       <>
         <div className="divide-y divide-mid-gray/20">
-          {entries.map((entry) => (
+          {shown.map((entry) => (
             <HistoryEntryComponent
               key={entry.id}
               entry={entry}
@@ -352,7 +427,7 @@ export const HistorySettings: React.FC = () => {
             />
           ))}
         </div>
-        <div ref={sentinelRef} className="h-1" />
+        {!found && <div ref={sentinelRef} className="h-1" />}
       </>
     );
   }
@@ -370,6 +445,65 @@ export const HistorySettings: React.FC = () => {
             onClick={openRecordingsFolder}
             label={t("settings.history.openFolder")}
           />
+        </div>
+        {askAboutWords && (
+          <div
+            className="flex flex-col gap-2 rounded-lg border border-logo-primary/30 bg-logo-primary/5 px-4 py-3"
+            role="group"
+            aria-label={t("settings.history.keepWords.title")}
+          >
+            <p className="text-sm font-medium">
+              {t("settings.history.keepWords.title")}
+            </p>
+            <p className="text-sm text-text/70">
+              {t("settings.history.keepWords.body", { days: WORDS_DAYS })}
+            </p>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => void answerKeepWords(WORDS_DAYS)}
+              >
+                {t("settings.history.keepWords.yes", { days: WORDS_DAYS })}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void answerKeepWords(null)}
+              >
+                {t("settings.history.keepWords.no")}
+              </Button>
+            </div>
+          </div>
+        )}
+        <div className="relative">
+          <Search
+            className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text/40 pointer-events-none"
+            aria-hidden="true"
+          />
+          <Input
+            type="text"
+            role="searchbox"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setQuery("");
+            }}
+            placeholder={t("settings.history.search")}
+            aria-label={t("settings.history.search")}
+            className="w-full pl-9 pr-9"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-text/50 hover:text-text cursor-pointer"
+              aria-label={t("settings.history.searchClear")}
+              title={t("settings.history.searchClear")}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
         <div className="bg-background border border-mid-gray/20 rounded-lg overflow-visible">
           {content}
@@ -740,8 +874,12 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
               </IconButton>
               <IconButton
                 onClick={handleRetranscribe}
-                disabled={retrying}
-                title={t("settings.history.retranscribe")}
+                disabled={retrying || !entry.has_audio}
+                title={t(
+                  entry.has_audio
+                    ? "settings.history.retranscribe"
+                    : "settings.history.retranscribeNoAudio",
+                )}
               >
                 <RotateCcw
                   width={16}
@@ -959,7 +1097,11 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
         </div>
       )}
 
-      <AudioPlayer onLoadRequest={handleLoadAudio} className="w-full" />
+      {entry.has_audio ? (
+        <AudioPlayer onLoadRequest={handleLoadAudio} className="w-full" />
+      ) : (
+        <p className="text-xs text-text/50">{t("settings.history.noAudio")}</p>
+      )}
     </div>
   );
 };

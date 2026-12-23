@@ -53,6 +53,10 @@ enum Command {
     /// Kōrero 1.59: the microphone went away; finish with what there is.
     MicrophoneLost,
     ProcessingFinished,
+    /// Kōrero 1.60: bring back the dictation that was just cancelled.
+    UndoCancel {
+        from_tray: bool,
+    },
 }
 
 /// Pipeline lifecycle, owned exclusively by the coordinator thread.
@@ -228,6 +232,14 @@ impl TranscriptionCoordinator {
                             }
                         }
 
+                        Some(Command::UndoCancel { from_tray }) => {
+                            // Not while another dictation is being recorded: starting one
+                            // gives up the cancelled one.
+                            if matches!(stage, Stage::Idle | Stage::Processing) {
+                                undo_cancel(&app, &mut stage, from_tray);
+                            }
+                        }
+
                         Some(Command::ProcessingFinished) => {
                             // Kōrero (v1.18.0): only reset when actually in
                             // Processing. A new recording may already be live
@@ -299,6 +311,14 @@ impl TranscriptionCoordinator {
         }
     }
 
+    /// Kōrero 1.60: Undo, on the pill or in the tray menu. The menu takes the keyboard
+    /// away from the window the words belong in; the pill doesn't.
+    pub fn notify_undo_cancel(&self, from_tray: bool) {
+        if self.tx.send(Command::UndoCancel { from_tray }).is_err() {
+            warn!("Transcription coordinator channel closed");
+        }
+    }
+
     /// v1.19.3: finish the active recording/latch (stop + transcribe).
     pub fn notify_finish_active(&self) {
         if self.tx.send(Command::FinishActive).is_err() {
@@ -316,6 +336,17 @@ impl TranscriptionCoordinator {
 pub fn finish_active_recording(app: AppHandle) -> Result<(), String> {
     if let Some(c) = app.try_state::<TranscriptionCoordinator>() {
         c.notify_finish_active();
+    }
+    Ok(())
+}
+
+/// Kōrero 1.60: bring back the dictation that was just cancelled, as if Stop had been
+/// used instead. Nothing happens once the time for it is up.
+#[tauri::command]
+#[specta::specta]
+pub fn undo_cancel_dictation(app: AppHandle) -> Result<(), String> {
+    if let Some(c) = app.try_state::<TranscriptionCoordinator>() {
+        c.notify_undo_cancel(false);
     }
     Ok(())
 }
@@ -398,7 +429,7 @@ fn start(app: &AppHandle, stage: &mut Stage, binding_id: &str, hotkey_string: &s
     action.start(app, binding_id, hotkey_string);
     if app
         .try_state::<Arc<AudioRecordingManager>>()
-        .map_or(false, |a| a.is_recording())
+        .map_or(false, |a| a.is_recording_binding(binding_id))
     {
         *stage = Stage::Recording(binding_id.to_string());
     } else {
@@ -412,6 +443,26 @@ fn stop(app: &AppHandle, stage: &mut Stage, binding_id: &str, hotkey_string: &st
         return;
     };
     action.stop(app, binding_id, hotkey_string);
+    *stage = Stage::Processing;
+}
+
+fn undo_cancel(app: &AppHandle, stage: &mut Stage, from_tray: bool) {
+    let Some(cancelled) = app
+        .try_state::<Arc<AudioRecordingManager>>()
+        .and_then(|a| a.take_cancelled())
+    else {
+        debug!("Nothing to undo");
+        return;
+    };
+    let Some(action) = ACTION_MAP.get(&cancelled.binding_id) else {
+        warn!("No action in ACTION_MAP for '{}'", cancelled.binding_id);
+        return;
+    };
+    let can_paste = !from_tray || crate::window_info::return_to(cancelled.window);
+    if !can_paste {
+        debug!("The window of the cancelled dictation can't be returned to");
+    }
+    action.undo_cancel(app, &cancelled.binding_id, cancelled.samples, can_paste);
     *stage = Stage::Processing;
 }
 

@@ -731,7 +731,7 @@ async noteStartDictation() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async noteStopDictation(postProcess: boolean) : Promise<Result<string, string>> {
+async noteStopDictation(postProcess: boolean) : Promise<Result<NoteDictation, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("note_stop_dictation", { postProcess }) };
 } catch (e) {
@@ -742,6 +742,39 @@ async noteStopDictation(postProcess: boolean) : Promise<Result<string, string>> 
 async noteCancelDictation() : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("note_cancel_dictation") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kōrero 1.60: note dictations whose words never reached a note, newest first.
+ */
+async noteRecordings() : Promise<Result<NoteRecording[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("note_recordings") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kōrero 1.60: transcribe one of them again. The audio stays until the page deletes it.
+ */
+async noteRetryRecording(name: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("note_retry_recording", { name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kōrero 1.60: the words are safely in a note, or the person doesn't want them.
+ */
+async noteDeleteRecording(name: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("note_delete_recording", { name }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1006,6 +1039,18 @@ async updatePostProcessPrompts(prompts: ({ id: string; name: string; prompt: str
 async finishActiveRecording() : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("finish_active_recording") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kōrero 1.60: bring back the dictation that was just cancelled, as if Stop had been
+ * used instead. Nothing happens once the time for it is up.
+ */
+async undoCancelDictation() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("undo_cancel_dictation") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1291,6 +1336,29 @@ async updateRecordingRetentionPeriod(period: string) : Promise<Result<null, stri
 }
 },
 /**
+ * Kōrero 1.60: search every dictation in History, not only the ones on screen.
+ */
+async searchHistoryEntries(query: string) : Promise<Result<HistoryEntry[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("search_history_entries", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kōrero 1.60: how many days words stay in History after their recording has gone
+ * (0 is for good), or `None` to delete both together as before 1.60.
+ */
+async setHistoryWordsDays(days: number | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_history_words_days", { days }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Stub implementation for non-macOS platforms
  * Always returns false since laptop detection is macOS-specific
  */
@@ -1556,7 +1624,7 @@ sample: string;
  * `size_vram / size`). Below ~0.9, part runs on the processor.
  */
 gpu_share: number | null }
-export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; push_to_talk: boolean; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; always_on_microphone?: boolean; selected_microphone?: string | null; clamshell_microphone?: string | null; selected_output_device?: string | null; translate_to_english?: boolean; selected_language?: string; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; custom_words?: string[]; model_unload_timeout?: ModelUnloadTimeout; word_correction_threshold?: number; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null; mute_while_recording?: boolean; meeting_recording_dir?: string | null; meeting_export_dir?: string | null; meeting_mic?: MeetingDevice | null; meeting_output?: MeetingDevice | null; tts_engine_dir?: string | null; tts_engine?: string | null; tts_voice_model?: string | null; tts_voice?: string | null; denoise_enabled?: boolean; save_crash_reports?: boolean; transcript_corrections?: { wrong: string; right: string }[]; post_process_app_routes?: string[]; append_trailing_space?: boolean; written_forms_enabled?: boolean; known_addresses?: string[]; learning_enabled?: boolean; learned_pairs?: LearnedPair[]; app_language?: string; experimental_enabled?: boolean; lazy_stream_close?: boolean; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; paste_delay_ms?: number; typing_tool?: TypingTool; external_script_path: string | null; custom_filler_words?: string[] | null; whisper_accelerator?: WhisperAcceleratorSetting; ort_accelerator?: OrtAcceleratorSetting; whisper_gpu_device?: number; extra_recording_buffer_ms?: number }
+export type AppSettings = { bindings: Partial<{ [key in string]: ShortcutBinding }>; push_to_talk: boolean; audio_feedback: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; selected_model?: string; always_on_microphone?: boolean; selected_microphone?: string | null; clamshell_microphone?: string | null; selected_output_device?: string | null; translate_to_english?: boolean; selected_language?: string; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; custom_words?: string[]; model_unload_timeout?: ModelUnloadTimeout; word_correction_threshold?: number; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; history_words_days?: number | null; history_words_asked?: boolean; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null; mute_while_recording?: boolean; meeting_recording_dir?: string | null; meeting_export_dir?: string | null; meeting_mic?: MeetingDevice | null; meeting_output?: MeetingDevice | null; tts_engine_dir?: string | null; tts_engine?: string | null; tts_voice_model?: string | null; tts_voice?: string | null; denoise_enabled?: boolean; save_crash_reports?: boolean; transcript_corrections?: { wrong: string; right: string }[]; post_process_app_routes?: string[]; append_trailing_space?: boolean; written_forms_enabled?: boolean; known_addresses?: string[]; learning_enabled?: boolean; learned_pairs?: LearnedPair[]; app_language?: string; experimental_enabled?: boolean; lazy_stream_close?: boolean; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; paste_delay_ms?: number; typing_tool?: TypingTool; external_script_path: string | null; custom_filler_words?: string[] | null; whisper_accelerator?: WhisperAcceleratorSetting; ort_accelerator?: OrtAcceleratorSetting; whisper_gpu_device?: number; extra_recording_buffer_ms?: number }
 /**
  * Result of rebuilding a room meeting's transcript.
  */
@@ -1619,7 +1687,12 @@ export type HistoryEntry = { id: number; file_name: string; timestamp: number; s
 /**
  * Kōrero 1.49: why there is no clean-up, when one was asked for.
  */
-post_process_failure: CleanupFailReason | null }
+post_process_failure: CleanupFailReason | null; 
+/**
+ * Kōrero 1.60: the recording is still there to play or transcribe again.
+ * Looked up, not stored: the words can be kept after it has gone.
+ */
+has_audio: boolean }
 export type HistoryUpdatePayload = { action: "added"; entry: HistoryEntry } | { action: "updated"; entry: HistoryEntry } | { action: "deleted"; id: number } | { action: "toggled"; id: number }
 /**
  * Result of changing keyboard implementation
@@ -1694,6 +1767,28 @@ export type ModelPresence =
 export type ModelInfo = { id: string; name: string; description: string; filename: string; url: string | null; sha256: string | null; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; is_directory: boolean; engine_type: EngineType; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean }
 export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null }
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_15"
+/**
+ * What came of a note dictation.
+ */
+export type NoteDictation = { text: string; 
+/**
+ * The saved audio. The page deletes it (`note_delete_recording`) once the words
+ * are in the note. `None` when nothing was said, or it could not be saved.
+ */
+recording: string | null; 
+/**
+ * Why there is no text, when there should have been.
+ */
+error: string | null; 
+/**
+ * The microphone was disconnected part-way.
+ */
+mic_lost: boolean }
+export type NoteRecording = { name: string; 
+/**
+ * When it was made, in milliseconds since 1970.
+ */
+at: number; seconds: number }
 export type OrtAcceleratorSetting = "auto" | "cpu" | "cuda" | "directml" | "rocm"
 export type OverlayPosition = "none" | "top" | "bottom"
 export type PaginatedHistory = { entries: HistoryEntry[]; has_more: boolean }

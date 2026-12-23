@@ -49,7 +49,7 @@ const PAGE_INTRO: Partial<Record<Section, { title: string; intro: string }>> = {
   },
   history: {
     title: "Dictation history",
-    intro: "Everything you have dictated, newest first, with the audio.",
+    intro: "What you have dictated, newest first. You choose how long it is kept under Advanced.",
   },
   postprocessing: {
     title: "AI clean-up & notes",

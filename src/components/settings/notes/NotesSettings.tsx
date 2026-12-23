@@ -81,6 +81,8 @@ export const NotesSettings: React.FC = () => {
   const dictationNoteId = useNotes((s) => s.dictationNoteId);
   const dictationStartedAt = useNotes((s) => s.dictationStartedAt);
   const processing = useNotes((s) => s.processing);
+  const unwritten = useNotes((s) => s.unwritten);
+  const retrying = useNotes((s) => s.retrying);
 
   const [postProcess, setPostProcess] = useState<boolean>(
     () => readKey(MODE_KEY) === "1",
@@ -109,6 +111,7 @@ export const NotesSettings: React.FC = () => {
   const elapsed = useSecondsSince(dictationStartedAt);
   const processElapsed = useSecondsSince(processing?.startedAt ?? null);
 
+  useEffect(() => void useNotes.getState().loadUnwritten(), []);
   useEffect(() => writeKey(MODE_KEY, postProcess ? "1" : "0"), [postProcess]);
   useEffect(() => writeKey(PROMPT_ID_KEY, promptId), [promptId]);
   useEffect(() => writeKey(PROMPT_TEXT_KEY, customPrompt), [customPrompt]);
@@ -291,6 +294,56 @@ export const NotesSettings: React.FC = () => {
         </p>
       </header>
 
+      {unwritten.length > 0 && !finishing && (
+        <section
+          aria-label="Dictations that aren't in a note"
+          className="kx-card p-3 flex flex-col gap-2"
+        >
+          <p className="text-[13.5px]">
+            {unwritten.length === 1
+              ? "One dictation couldn't be written out. Its recording is kept until you try again or delete it."
+              : `${unwritten.length} dictations couldn't be written out. Their recordings are kept until you try again or delete them, up to the latest ten.`}
+          </p>
+          {unwritten.map((r) => (
+            <div key={r.name} className="flex flex-wrap items-center gap-2">
+              <span className="kx-meta flex-1 min-w-40">
+                {formatRelativeTime(String(Math.floor(r.at / 1000)), i18n.language)} ·{" "}
+                <span className="kx-mono">{fmtClock(r.seconds)}</span>
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={retrying !== null || dictation !== "idle" || !!processing}
+                onClick={() => void useNotes.getState().retryUnwritten(r.name)}
+              >
+                {retrying === r.name ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" /> Transcribing…
+                  </>
+                ) : (
+                  "Add to this note"
+                )}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={retrying !== null}
+                onClick={() =>
+                  confirmDestructive(
+                    "Delete this recording?",
+                    "It hasn't been written out, so what you said will be gone.",
+                    "Delete",
+                    () => void useNotes.getState().deleteUnwritten(r.name),
+                  )
+                }
+              >
+                <Trash2 size={14} /> Delete
+              </Button>
+            </div>
+          ))}
+        </section>
+      )}
+
       <div className="flex gap-4 min-h-0">
         <nav aria-label="Notes" className="kx-card w-60 shrink-0 p-2 flex flex-col gap-1 max-h-[72vh] overflow-y-auto">
           <Button variant="secondary" size="sm" onClick={addNote} className="mb-1 w-full">
@@ -356,7 +409,7 @@ export const NotesSettings: React.FC = () => {
             <Button
               variant={recording ? "danger" : "primary"}
               onClick={toggleDictation}
-              disabled={finishing || dictation === "starting" || dictatingElsewhere || !!processing}
+              disabled={finishing || dictation === "starting" || dictatingElsewhere || !!processing || retrying !== null}
             >
               {finishing ? (
                 <>
@@ -472,7 +525,7 @@ export const NotesSettings: React.FC = () => {
                         onSuggest: suggest,
                       })
                     }
-                    disabled={!!processing || finishing || recording || !activeNote.content.trim()}
+                    disabled={!!processing || retrying !== null || finishing || recording || !activeNote.content.trim()}
                     title="Run the selected prompt and AI model over the whole note (Undo available)"
                   >
                     {processingHere ? (

@@ -667,6 +667,17 @@ pub struct AppSettings {
     pub history_limit: usize,
     #[serde(default = "default_recording_retention_period")]
     pub recording_retention_period: RecordingRetentionPeriod,
+    /// Kōrero 1.60: how many days the words of a dictation stay in History after its
+    /// recording has been deleted. 0 is for good. `None`: the words go with the
+    /// recording, as they always did before 1.60.
+    ///
+    /// New fields rather than new values of the two above: an older version that met a
+    /// retention period it doesn't know would reset every setting.
+    #[serde(default)]
+    pub history_words_days: Option<u32>,
+    /// The person has been asked, or never had the old behaviour.
+    #[serde(default)]
+    pub history_words_asked: bool,
     #[serde(default)]
     pub paste_method: PasteMethod,
     #[serde(default)]
@@ -955,7 +966,13 @@ fn default_auto_submit() -> bool {
     false
 }
 
-fn default_history_limit() -> usize {
+/// Kōrero 1.60: what a new install keeps, and what saying yes to the question on the
+/// History page sets. To change how long words are kept by default, change this line.
+pub const HISTORY_WORDS_DAYS: u32 = 90;
+pub const NEW_HISTORY_LIMIT: usize = 20;
+
+/// For settings saved without a limit. Not what a new install gets.
+pub fn default_history_limit() -> usize {
     5
 }
 
@@ -1754,8 +1771,10 @@ pub fn get_default_settings() -> AppSettings {
         save_crash_reports: default_save_crash_reports(),
         model_unload_timeout: ModelUnloadTimeout::default(),
         word_correction_threshold: default_word_correction_threshold(),
-        history_limit: default_history_limit(),
+        history_limit: NEW_HISTORY_LIMIT,
         recording_retention_period: default_recording_retention_period(),
+        history_words_days: Some(HISTORY_WORDS_DAYS),
+        history_words_asked: true,
         paste_method: PasteMethod::default(),
         clipboard_handling: ClipboardHandling::default(),
         auto_submit: default_auto_submit(),
@@ -2157,14 +2176,6 @@ pub fn get_stored_binding(app: &AppHandle, id: &str) -> ShortcutBinding {
             }
         }
     }
-}
-
-pub fn get_history_limit(app: &AppHandle) -> usize {
-    get_settings(app).history_limit
-}
-
-pub fn get_recording_retention_period(app: &AppHandle) -> RecordingRetentionPeriod {
-    get_settings(app).recording_retention_period
 }
 
 #[cfg(test)]

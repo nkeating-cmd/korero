@@ -5,16 +5,20 @@
 //! the text to the frontend so it can be inserted into the note canvas. This is
 //! deliberately different from the global shortcut flow, which pastes into the
 //! focused app and writes a History entry — here the text is simply handed
-//! back, nothing is pasted and nothing is persisted server-side.
+//! back and nothing is pasted. Since 1.60 the audio is kept until the page has saved
+//! the words (see note_recordings.rs).
 //!
 //! A dedicated recording binding id keeps this path from ever colliding with
 //! the "transcribe" / "transcribe_with_post_process" shortcut recordings.
 
 use std::sync::Arc;
+use serde::Serialize;
+use specta::Type;
 use tauri::{AppHandle, State};
 
 use crate::managers::audio::AudioRecordingManager;
 use crate::managers::transcription::TranscriptionManager;
+use crate::note_recordings::{self, NoteRecording};
 
 /// Recording binding id reserved for the Notes page.
 const NOTE_BINDING: &str = "korero_note_dictation";
@@ -46,9 +50,21 @@ pub async fn note_start_dictation(
     recording_manager.try_start_recording(NOTE_BINDING)
 }
 
-/// Stop the note dictation, transcribe the captured audio, optionally run the
-/// active post-processing prompt, and return the resulting text. Returns an
-/// empty string when there was no audio.
+/// What came of a note dictation.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct NoteDictation {
+    pub text: String,
+    /// The saved audio. The page deletes it (`note_delete_recording`) once the words
+    /// are in the note. `None` when nothing was said, or it could not be saved.
+    pub recording: Option<String>,
+    /// Why there is no text, when there should have been.
+    pub error: Option<String>,
+    /// The microphone was disconnected part-way.
+    pub mic_lost: bool,
+}
+
+/// Stop the note dictation and transcribe the captured audio, optionally running the
+/// active post-processing prompt.
 #[tauri::command]
 #[specta::specta]
 pub async fn note_stop_dictation(
@@ -57,21 +73,63 @@ pub async fn note_stop_dictation(
     recording_manager: State<'_, Arc<AudioRecordingManager>>,
     transcription_manager: State<'_, Arc<TranscriptionManager>>,
     post_process: bool,
-) -> Result<String, String> {
+) -> Result<NoteDictation, String> {
     crate::commands::require_main_window(&caller)?;
     // Kōrero 1.59: a rebuild lets these words go first.
     let waiting = crate::managers::engine_slot::PersonWaiting::new();
-    let samples = match recording_manager.stop_recording(NOTE_BINDING) {
-        Some(s) => s,
-        None => return Ok(String::new()),
-    };
+    let samples = recording_manager
+        .stop_recording(NOTE_BINDING)
+        .unwrap_or_default();
+    let mic_lost = recording_manager.take_microphone_lost();
     if samples.is_empty() {
-        return Ok(String::new());
+        return Ok(NoteDictation {
+            text: String::new(),
+            recording: None,
+            error: None,
+            mic_lost,
+        });
     }
 
+    // Kōrero 1.60: on disk before anything can go wrong with it.
+    let saved = note_recordings::dir(&app).and_then(|d| {
+        note_recordings::save(&d, &samples, chrono::Utc::now().timestamp_millis())
+    });
+    let recording = match saved {
+        Ok(name) => Some(name),
+        Err(e) => {
+            log::error!("Could not save the note dictation's audio: {e:#}");
+            None
+        }
+    };
+    let result = transcribe_note(
+        &app,
+        transcription_manager.inner().clone(),
+        samples,
+        post_process,
+        waiting,
+    )
+    .await;
+    let (text, error) = match result {
+        Ok(text) => (text, None),
+        Err(e) => (String::new(), Some(e)),
+    };
+    Ok(NoteDictation {
+        text,
+        recording,
+        error,
+        mic_lost,
+    })
+}
+
+async fn transcribe_note(
+    app: &AppHandle,
+    tm: Arc<TranscriptionManager>,
+    samples: Vec<f32>,
+    post_process: bool,
+    waiting: crate::managers::engine_slot::PersonWaiting,
+) -> Result<String, String> {
     // Transcription is CPU-bound and blocking; run it off the async worker so
     // we don't stall the runtime while a long note is processed.
-    let tm = transcription_manager.inner().clone();
     let raw = tauri::async_runtime::spawn_blocking(move || tm.transcribe(samples))
         .await
         .map_err(|e| format!("Transcription task failed: {e}"))?
@@ -87,13 +145,62 @@ pub async fn note_stop_dictation(
     // Kōrero 1.45.1 (D-010): nothing is pasted here, so wait for the clean-up
     // rather than give up at the cursor limit.
     let processed = crate::actions::process_transcription_output(
-        &app,
+        app,
         &raw,
         post_process,
         crate::actions::CleanupWait::UntilDone,
     )
     .await;
     Ok(processed.final_text)
+}
+
+/// Kōrero 1.60: note dictations whose words never reached a note, newest first.
+#[tauri::command]
+#[specta::specta]
+pub async fn note_recordings(
+    caller: tauri::Window,
+    app: AppHandle,
+) -> Result<Vec<NoteRecording>, String> {
+    crate::commands::require_main_window(&caller)?;
+    let dir = note_recordings::dir(&app).map_err(|e| e.to_string())?;
+    Ok(note_recordings::list(&dir))
+}
+
+/// Kōrero 1.60: transcribe one of them again. The audio stays until the page deletes it.
+#[tauri::command]
+#[specta::specta]
+pub async fn note_retry_recording(
+    caller: tauri::Window,
+    app: AppHandle,
+    transcription_manager: State<'_, Arc<TranscriptionManager>>,
+    name: String,
+) -> Result<String, String> {
+    crate::commands::require_main_window(&caller)?;
+    let waiting = crate::managers::engine_slot::PersonWaiting::new();
+    let dir = note_recordings::dir(&app).map_err(|e| e.to_string())?;
+    let samples = note_recordings::read(&dir, &name).map_err(|e| format!("{e:#}"))?;
+    transcription_manager.initiate_model_load();
+    transcribe_note(
+        &app,
+        transcription_manager.inner().clone(),
+        samples,
+        false,
+        waiting,
+    )
+    .await
+}
+
+/// Kōrero 1.60: the words are safely in a note, or the person doesn't want them.
+#[tauri::command]
+#[specta::specta]
+pub async fn note_delete_recording(
+    caller: tauri::Window,
+    app: AppHandle,
+    name: String,
+) -> Result<(), String> {
+    crate::commands::require_main_window(&caller)?;
+    let dir = note_recordings::dir(&app).map_err(|e| e.to_string())?;
+    note_recordings::delete(&dir, &name).map_err(|e| format!("{e:#}"))
 }
 
 /// Discard the active note recording (if any) without transcribing it.

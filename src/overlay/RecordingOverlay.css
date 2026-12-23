@@ -838,7 +838,10 @@ body {
   border-color: var(--kx-pill-warn-border);
   animation: kx-pill-glow-warn 2.6s ease-in-out infinite;
 }
+.korero-overlay[data-state="notice-cancelled"],
 .korero-overlay[data-state="notice-no-mic"],
+.korero-overlay[data-state="notice-no-start"],
+.korero-overlay[data-state="notice-mic-lost"],
 .korero-overlay[data-state="notice-mic-denied"] {
   grid-template-columns: 22px 1fr auto;
 }

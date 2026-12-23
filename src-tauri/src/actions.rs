@@ -93,6 +93,9 @@ impl Drop for FinishGuard {
 pub trait ShortcutAction: Send + Sync {
     fn start(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
     fn stop(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
+    /// Kōrero 1.60: carry on with a dictation that was cancelled.
+    /// Without `can_paste` the words are left on the clipboard.
+    fn undo_cancel(&self, _app: &AppHandle, _id: &str, _samples: Vec<f32>, _can_paste: bool) {}
 }
 
 // Transcribe Action
@@ -716,6 +719,14 @@ pub(crate) async fn process_transcription_output(
     }
 }
 
+/// Where a dictation's samples come from.
+enum Speech {
+    /// The recording that is being stopped now.
+    Recorder,
+    /// Kōrero 1.60: one that was cancelled, and is being brought back.
+    Held { samples: Vec<f32>, can_paste: bool },
+}
+
 impl ShortcutAction for TranscribeAction {
     fn start(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
         let start_time = Instant::now();
@@ -754,20 +765,25 @@ impl ShortcutAction for TranscribeAction {
 
         let mut recording_error: Option<String> = None;
         if is_always_on {
-            // Always-on mode: Play audio feedback immediately, then apply mute after sound finishes
-            debug!("Always-on mode: Playing audio feedback immediately");
-            let rm_clone = Arc::clone(&rm);
-            let app_clone = app.clone();
-            // The blocking helper exits immediately if audio feedback is disabled,
-            // so we can always reuse this thread to ensure mute happens right after playback.
-            std::thread::spawn(move || {
-                play_feedback_sound_blocking(&app_clone, SoundType::Start);
-                rm_clone.apply_mute();
-            });
-
-            if let Err(e) = rm.try_start_recording(&binding_id) {
-                debug!("Recording failed: {}", e);
-                recording_error = Some(e);
+            // Always-on mode: start, play audio feedback, then apply mute after sound finishes
+            debug!("Always-on mode: Starting recording, then audio feedback");
+            // Kōrero 1.60: started first. It can wait for the last dictation to let go,
+            // and a mute that lands before it has begun is not applied.
+            match rm.try_start_recording(&binding_id) {
+                Ok(()) => {
+                    let rm_clone = Arc::clone(&rm);
+                    let app_clone = app.clone();
+                    // The blocking helper exits immediately if audio feedback is disabled,
+                    // so we can always reuse this thread to ensure mute happens right after playback.
+                    std::thread::spawn(move || {
+                        play_feedback_sound_blocking(&app_clone, SoundType::Start);
+                        rm_clone.apply_mute();
+                    });
+                }
+                Err(e) => {
+                    debug!("Recording failed: {}", e);
+                    recording_error = Some(e);
+                }
             }
         } else {
             // On-demand mode: Start recording first, then play audio feedback, then apply mute
@@ -799,6 +815,10 @@ impl ShortcutAction for TranscribeAction {
         if recording_error.is_none() {
             // Dynamically register the cancel shortcut in a separate task to avoid deadlock
             shortcut::register_cancel_shortcut(app);
+            // Kōrero 1.60: the chosen microphone isn't there, so say which one is in use.
+            if let Some(name) = rm.stand_in_microphone() {
+                utils::show_microphone_on_pill(app, &name);
+            }
             // Kōrero 1.45.1 (D-010): load the clean-up model while they speak.
             if self.post_process {
                 prewarm_cleanup_model(app);
@@ -822,7 +842,11 @@ impl ShortcutAction for TranscribeAction {
                     "microphone_permission_denied" => {
                         utils::show_overlay_notice(app, "notice-mic-denied", 7000)
                     }
-                    _ => utils::hide_recording_overlay(app),
+                    // Kōrero 1.60: every failure to start is said on the pill.
+                    _ if err == crate::managers::audio::ALREADY_RECORDING => {
+                        utils::show_overlay_notice(app, "notice-note-recording", 3000)
+                    }
+                    _ => utils::show_overlay_notice(app, "notice-no-start", 7000),
                 }
                 let _ = app.emit(
                     "recording-error",
@@ -843,7 +867,24 @@ impl ShortcutAction for TranscribeAction {
     fn stop(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
         // Unregister the cancel shortcut when transcription stops
         shortcut::unregister_cancel_shortcut(app);
+        // First, so the start sound's delayed mute can't land after the unmute below,
+        // and a dictation pressed straight after waits for this one to let go.
+        app.state::<Arc<AudioRecordingManager>>()
+            .request_stop(binding_id);
+        self.finish(app, binding_id, Speech::Recorder);
+    }
 
+    fn undo_cancel(&self, app: &AppHandle, binding_id: &str, samples: Vec<f32>, can_paste: bool) {
+        info!("Bringing back the cancelled dictation");
+        // Cancelling may have unloaded the model.
+        app.state::<Arc<TranscriptionManager>>().initiate_model_load();
+        self.finish(app, binding_id, Speech::Held { samples, can_paste });
+    }
+}
+
+impl TranscribeAction {
+    /// Turn speech into words at the cursor, and file it in History.
+    fn finish(&self, app: &AppHandle, binding_id: &str, speech: Speech) {
         let stop_time = Instant::now();
         debug!("TranscribeAction::stop called for binding: {}", binding_id);
 
@@ -867,6 +908,7 @@ impl ShortcutAction for TranscribeAction {
         // rebuild leaves the speech engine to this dictation.
         let waiting = crate::managers::engine_slot::PersonWaiting::new();
         let window = crate::window_info::foreground_window();
+        let can_paste = !matches!(speech, Speech::Held { can_paste: false, .. });
         let cancels = utils::cancel_count();
         let cancelled = move || utils::cancel_count() != cancels;
 
@@ -878,8 +920,13 @@ impl ShortcutAction for TranscribeAction {
             );
 
             let stop_recording_time = Instant::now();
-            if let Some(samples) = rm.stop_recording(&binding_id) {
-                let mic_lost = rm.take_microphone_lost();
+            let speech = match speech {
+                Speech::Recorder => rm
+                    .stop_recording(&binding_id)
+                    .map(|samples| (samples, rm.take_microphone_lost())),
+                Speech::Held { samples, .. } => Some((samples, false)),
+            };
+            if let Some((samples, mic_lost)) = speech {
                 debug!(
                     "Recording stopped and samples retrieved in {:?}, sample count: {}",
                     stop_recording_time.elapsed(),
@@ -1003,18 +1050,20 @@ impl ShortcutAction for TranscribeAction {
                                 let (kind, ms) = no_words_notice(mic_lost);
                                 utils::show_overlay_notice(&ah, kind, ms);
                                 change_tray_icon(&ah, TrayIconState::Idle);
-                            } else if moved_on(
-                                stop_time.elapsed(),
-                                window,
-                                crate::window_info::foreground_window(),
-                            ) {
+                            } else if !can_paste
+                                || moved_on(
+                                    stop_time.elapsed(),
+                                    window,
+                                    crate::window_info::foreground_window(),
+                                )
+                            {
                                 // Never pasted from here on, even if the copy fails. On the
                                 // main thread, so it can't land in the middle of a paste.
                                 let (ah2, text) = (ah.clone(), processed.final_text);
                                 let in_history = entry_id.is_some();
                                 let run = ah.run_on_main_thread(move || {
                                     let copied = crate::clipboard::leave_late_words(&ah2, &text);
-                                    info!("Dictation was ready late and the window had changed: {copied:?}");
+                                    info!("Dictation not pasted, its window had changed (late or undone): {copied:?}");
                                     let (kind, ms) = late_notice(copied.is_ok(), in_history);
                                     utils::show_overlay_notice(&ah2, kind, ms);
                                     change_tray_icon(&ah2, TrayIconState::Idle);

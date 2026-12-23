@@ -6,7 +6,12 @@
     "unloadModel": "Unload model",
     "model": "Model",
     "quit": "Quit",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "undoCancel": "Undo cancel (bring back the dictation)",
+    "quitMeetingTitle": "A meeting is being recorded",
+    "quitMeetingText": "If you quit now, the recording ends and the transcript so far is lost. The audio recorded so far stays on this computer.",
+    "quitMeetingStay": "Keep recording",
+    "quitMeetingQuit": "Quit anyway"
   },
   "sidebar": {
     "general": "General",
@@ -522,6 +527,18 @@
       "retranscribe": "Re-transcribe",
       "retranscribeError": "Failed to re-transcribe. Please try again.",
       "retranscribeLosesEdit": "Re-transcribing replaces your correction with a new transcription.",
+      "noAudio": "The recording has been deleted. The words are kept.",
+      "retranscribeNoAudio": "The recording has been deleted, so it can't be transcribed again",
+      "search": "Search your dictations",
+      "searchClear": "Clear the search",
+      "searchNone": "No dictations match “{{query}}”.",
+      "searchFailed": "Couldn't search your dictations. Please try again.",
+      "keepWords": {
+        "title": "Keep your words for longer?",
+        "body": "Kōrero keeps your last few dictations, then deletes the words along with the audio. It can keep the words for {{days}} days instead. They stay on this computer, and you can change this under Advanced.",
+        "yes": "Keep words for {{days}} days",
+        "no": "Leave it as it is"
+      },
       "tidyReo": "Tidy te reo (local model)",
       "tidyReoError": "Could not tidy te reo: {{error}}",
       "transcribing": "Transcribing...",
@@ -550,19 +567,32 @@
         "description": "Sensitivity for custom word corrections"
       },
       "historyLimit": {
-        "title": "History limit",
-        "description": "Maximum number of history entries to keep",
-        "entries": "entries"
+        "title": "Recordings to keep",
+        "description": "How many recordings to keep when Delete recordings is set to Keep latest. Dictations you have starred don't count.",
+        "entries": "recordings"
       },
       "recordingRetention": {
-        "title": "Auto-delete recordings",
-        "description": "Automatically delete old recordings to save space",
+        "title": "Delete recordings",
+        "description": "When the audio of a dictation is deleted. Dictations you have starred are always kept.",
         "never": "Never",
         "preserveLimit": "Keep latest {{count}}",
         "days3": "After 3 days",
         "weeks2": "After 2 weeks",
         "months3": "After 3 months",
         "placeholder": "Select retention period..."
+      },
+      "historyWords": {
+        "title": "Keep the words",
+        "description": "How long the text of a dictation stays in History after its recording has been deleted. Everything stays on this computer.",
+        "withRecording": "As long as the recording",
+        "days30": "30 days",
+        "days90": "90 days",
+        "days365": "1 year",
+        "days": "{{count}} days",
+        "forever": "Until I delete it",
+        "shorterTitle": "Delete older words now?",
+        "shorterBody": "Dictations past the new limit are deleted straight away and can't be brought back. Starred ones stay.",
+        "shorterYes": "Delete older words"
       },
       "alwaysOnMicrophone": {
         "label": "Always-on microphone",
@@ -785,8 +815,14 @@
     "failedSaved": "Failed · retry in History",
     "failed": "Couldn't transcribe that",
     "noSpeech": "No speech heard",
+    "cancelled": "Dictation cancelled",
+    "undo": "Undo",
+    "undoHint": "Bring the dictation back and write it out",
     "lateCopied": "Ready · Ctrl+V to paste",
     "inMeeting": "A meeting is being recorded",
+    "noStart": "Microphone didn't start",
+    "noteRecording": "A note is being dictated",
+    "usingMicrophone": "Using {{name}}",
     "fix": "Fix",
     "fixHint": "Open the microphone settings in Kōrero"
   },

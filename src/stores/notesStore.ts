@@ -17,7 +17,7 @@
 
 import { create } from "zustand";
 import { toast } from "sonner";
-import { commands } from "@/bindings";
+import { commands, type NoteRecording } from "@/bindings";
 import { logActivity } from "./activityStore";
 
 export interface Note {
@@ -82,7 +82,14 @@ interface NotesState {
   processing: { noteId: string; startedAt: number } | null;
   snapshot: { id: string; content: string } | null;
   inserter: NoteInserter | null;
+  /** Kōrero 1.60: dictations whose words never reached a note, newest first. */
+  unwritten: NoteRecording[];
+  /** The one being transcribed again. */
+  retrying: string | null;
 
+  loadUnwritten: () => Promise<void>;
+  retryUnwritten: (name: string) => Promise<void>;
+  deleteUnwritten: (name: string) => Promise<void>;
   setActive: (id: string) => void;
   addNote: () => string;
   deleteNote: (id: string) => void;
@@ -96,6 +103,8 @@ interface NotesState {
     onSuggest?: (before: string, after: string) => void;
   }) => Promise<void>;
   cancelDictation: () => Promise<void>;
+  /** Put dictated words in a note. Returns the note's new content. */
+  placeWords: (noteId: string, text: string) => string;
   processNote: (opts: {
     noteId: string;
     content: string;
@@ -117,6 +126,84 @@ export const useNotes = create<NotesState>((set, get) => ({
   processing: null,
   snapshot: null,
   inserter: null,
+  unwritten: [],
+  retrying: null,
+
+  loadUnwritten: async () => {
+    // One that is still being transcribed is on disk too, and is not left over.
+    if (get().dictation === "finishing" || get().retrying) return;
+    try {
+      const res = await commands.noteRecordings();
+      if (res.status === "ok" && get().dictation !== "finishing") {
+        set({ unwritten: res.data });
+      }
+    } catch (e) {
+      console.error("Could not look for unwritten dictations:", e);
+    }
+  },
+
+  retryUnwritten: async (name) => {
+    if (get().retrying || get().dictation !== "idle" || get().processing) return;
+    const noteId = get().activeId;
+    set({ retrying: name });
+    try {
+      const res = await commands.noteRetryRecording(name);
+      if (res.status !== "ok") {
+        toast.error(`Still couldn't transcribe it: ${res.error}`);
+        return;
+      }
+      const text = res.data.trim();
+      if (!text) {
+        toast.message("No speech was found in that recording.");
+        return;
+      }
+      get().placeWords(noteId, text);
+      await deleteOnceSaved(name);
+    } catch (e) {
+      toast.error(`Still couldn't transcribe it: ${String(e)}`);
+    } finally {
+      set({ retrying: null });
+    }
+  },
+
+  deleteUnwritten: async (name) => {
+    try {
+      const res = await commands.noteDeleteRecording(name);
+      if (res.status !== "ok") {
+        toast.error(res.error);
+        return;
+      }
+      set((s) => ({ unwritten: s.unwritten.filter((r) => r.name !== name) }));
+    } catch (e) {
+      console.error("Could not delete a note recording:", e);
+    }
+  },
+
+  placeWords: (noteId, text) => {
+    // At the cursor if the page is open on this note; at the end otherwise.
+    const inserted = get().inserter?.(noteId, text) ?? null;
+    if (inserted !== null) return inserted;
+    const note = get().notes.find((n) => n.id === noteId);
+    let updated: string;
+    if (!note) {
+      // The note was deleted while dictating: keep the words in a new one.
+      const n = { ...blankNote(), content: text };
+      set((st) => ({ notes: [n, ...st.notes] }));
+      updated = text;
+      toast.message("Your dictation was saved as a new note.");
+    } else {
+      const sep = note.content && !/\s$/.test(note.content) ? " " : "";
+      updated = note.content + sep + text;
+      get().patchNote(noteId, { content: updated });
+      toast.success("Dictation added to your note.");
+    }
+    logActivity({
+      status: "done",
+      title: "Dictation added to a note",
+      target: { section: "notes", noteId },
+    });
+    return updated;
+  },
 
   setActive: (activeId) => set({ activeId }),
 
@@ -180,33 +267,27 @@ export const useNotes = create<NotesState>((set, get) => ({
         logActivity({ status: "failed", title: "Dictation failed", detail: res.error });
         return;
       }
-      const text = res.data?.trim() ?? "";
-      if (!text) {
-        toast.message("No speech detected.");
+      const { recording, error, mic_lost } = res.data;
+      if (error) {
+        toast.error(
+          recording
+            ? "That dictation couldn't be transcribed. The recording is kept: try again at the top of Notes."
+            : `Dictation failed: ${error}`,
+        );
+        logActivity({ status: "failed", title: "Dictation failed", detail: error });
         return;
       }
-      // At the cursor if the page is open on this note; at the end otherwise.
-      let updated = get().inserter?.(noteId, text) ?? null;
-      if (updated === null) {
-        const note = get().notes.find((n) => n.id === noteId);
-        if (!note) {
-          // The note was deleted while dictating: keep the words in a new one.
-          const n = { ...blankNote(), content: text };
-          set((st) => ({ notes: [n, ...st.notes] }));
-          updated = text;
-          toast.message("Your dictation was saved as a new note.");
-        } else {
-          const sep = note.content && !/\s$/.test(note.content) ? " " : "";
-          updated = note.content + sep + text;
-          get().patchNote(noteId, { content: updated });
-          toast.success("Dictation added to your note.");
-        }
-        logActivity({
-          status: "done",
-          title: "Dictation added to a note",
-          target: { section: "notes", noteId },
-        });
+      if (mic_lost) {
+        toast.warning("The microphone was disconnected, so the end may be missing.");
       }
+      const text = res.data.text.trim();
+      if (!text) {
+        toast.message("No speech detected.");
+        if (recording) await get().deleteUnwritten(recording);
+        return;
+      }
+      const updated = get().placeWords(noteId, text);
+      if (recording) await deleteOnceSaved(recording);
       if (cleanup && updated) {
         await get().processNote({ noteId, content: updated, prompt, model, onSuggest });
       }
@@ -214,6 +295,7 @@ export const useNotes = create<NotesState>((set, get) => ({
       toast.error(`Dictation failed: ${String(e)}`);
     } finally {
       set({ dictation: "idle", dictationNoteId: null, dictationStartedAt: null });
+      void get().loadUnwritten();
     }
   },
 
@@ -236,6 +318,8 @@ export const useNotes = create<NotesState>((set, get) => ({
       toast.message("Already processing a note — one at a time.");
       return;
     }
+    // Words on their way into the note would be missing from what is sent.
+    if (get().retrying) return;
     set({ processing: { noteId, startedAt: Date.now() } });
     try {
       const res = await commands.notePostProcess(text, prompt, model);
@@ -254,8 +338,14 @@ export const useNotes = create<NotesState>((set, get) => ({
         toast.error("The model returned no output — note unchanged.");
         return;
       }
-      if (!get().notes.some((n) => n.id === noteId)) {
+      const now = get().notes.find((n) => n.id === noteId);
+      if (!now) {
         toast.message("The note was deleted while it was being processed.");
+        return;
+      }
+      // A backstop: the page locks the note meanwhile, and nothing else may add to it.
+      if (now.content !== content) {
+        toast.message("The note changed while it was being processed, so it was left as it is.");
         return;
       }
       set({ snapshot: { id: noteId, content } });
@@ -291,14 +381,26 @@ export const useNotes = create<NotesState>((set, get) => ({
 // app, so leaving the Notes page can no longer drop the last half-second.
 let lastWritten = JSON.stringify(initial);
 let timer: number | null = null;
-const write = (payload: string) => {
+const write = (payload: string): boolean => {
   try {
     localStorage.setItem(NOTES_STORE_KEY, payload);
     lastWritten = payload;
+    return true;
   } catch {
     /* storage full or unavailable: keep working in memory */
+    return false;
   }
 };
+/** Save without waiting for the half-second pause. False if it didn't save. */
+function saveNotesNow(): boolean {
+  const payload = JSON.stringify(useNotes.getState().notes);
+  return payload === lastWritten || write(payload);
+}
+/** The words are in a note: once that is saved, their recording can go. */
+async function deleteOnceSaved(name: string): Promise<void> {
+  if (saveNotesNow()) return useNotes.getState().deleteUnwritten(name);
+  toast.warning("This note couldn't be saved to the computer, so its recording is kept.");
+}
 useNotes.subscribe((s, prev) => {
   if (s.notes === prev.notes) return;
   if (timer !== null) window.clearTimeout(timer);
@@ -309,6 +411,5 @@ useNotes.subscribe((s, prev) => {
   }, 500);
 });
 window.addEventListener("beforeunload", () => {
-  const payload = JSON.stringify(useNotes.getState().notes);
-  if (payload !== lastWritten) write(payload);
+  saveNotesNow();
 });

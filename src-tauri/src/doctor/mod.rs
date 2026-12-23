@@ -303,7 +303,7 @@ async fn gather(app: &AppHandle, mode: CheckMode) -> Facts {
         .trim_end_matches('/')
         .trim_end_matches("/v1")
         .to_string();
-    let Ok(client) = crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &native)
+    let Ok(client) = crate::llm_client::ai_client(&native)
         .connect_timeout(PROBE)
         .timeout(PROBE)
         .build()

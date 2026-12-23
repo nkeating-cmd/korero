@@ -712,6 +712,12 @@ mod lost_microphone_tests {
         let r = rig();
         r.audio.send(second()).unwrap();
         drop(r.audio);
+        // Stop can be answered before the loss is noted, so wait for that first.
+        let t = std::time::Instant::now();
+        while !r.lost.load(Ordering::SeqCst) {
+            assert!(t.elapsed() < Duration::from_secs(10), "the loss was not noted");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         // At most the resampler's last part-frame (30 ms), as before 1.59.
         assert!(ask_stop(&r.cmd).len() <= 480);
         assert!(r.lost.load(Ordering::SeqCst));

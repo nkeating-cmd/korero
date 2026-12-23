@@ -313,6 +313,10 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     // artifact visible on the left side of the overlay pill.
     .background_color(tauri::utils::config::Color(0, 0, 0, 0))
     .focused(false)
+    // Kōrero 1.60 (B-159-05): never the active window, not even when a button on it is
+    // clicked. Clicking Stop used to move the keyboard to the pill, so the words were
+    // pasted into the pill or only copied. WS_EX_NOACTIVATE on Windows.
+    .focusable(false)
     .visible(false);
 
     if let Some(data_dir) = crate::portable::data_dir() {
@@ -426,6 +430,13 @@ pub fn show_processing_overlay(app_handle: &AppHandle, prompt_name: Option<Strin
         let _ = overlay_window.emit("overlay-prompt", prompt_name);
     }
     show_overlay_state(app_handle, "processing");
+}
+
+/// Kōrero 1.60: name the microphone on the recording pill for a few seconds.
+pub fn show_microphone_on_pill(app_handle: &AppHandle, name: &str) {
+    if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
+        let _ = overlay_window.emit("overlay-microphone", name);
+    }
 }
 
 /// Kōrero 1.42: a short notice on the pill, which then hides itself.

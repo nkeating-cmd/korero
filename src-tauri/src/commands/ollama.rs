@@ -166,7 +166,7 @@ pub async fn pull_ollama_model(
     let is_cancelled = move || CANCELLED_SEQ.load(Ordering::SeqCst) >= id;
 
     let pull_url = format!("{}/api/pull", native_base);
-    let client = crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &native_base)
+    let client = crate::llm_client::ai_client(&native_base)
         .connect_timeout(PULL_CONNECT_TIMEOUT)
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
@@ -281,7 +281,7 @@ pub(crate) async fn test_run(app: &AppHandle, model: &str) -> Result<OllamaTestR
         return Err("That isn't a model name.".to_string());
     }
     let base = ollama_native_base(app)?;
-    let client = crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &base)
+    let client = crate::llm_client::ai_client(&base)
         .connect_timeout(PULL_CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(20))
         .build()
@@ -408,7 +408,7 @@ pub async fn check_ollama_connection(base_url: String) -> bool {
     let tags_url = format!("{}/api/tags", native_base);
 
     let client =
-        match crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &native_base)
+        match crate::llm_client::ai_client(&native_base)
             .timeout(std::time::Duration::from_secs(4))
             .build()
         {
@@ -469,7 +469,7 @@ pub async fn warm_model(base_url: &str, model: &str, keep_alive_secs: u64) {
         "stream": false
     });
     let client =
-        match crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &native_base)
+        match crate::llm_client::ai_client(&native_base)
             .timeout(std::time::Duration::from_secs(60))
             .build()
         {
@@ -667,7 +667,7 @@ pub enum ModelPresence {
 /// when Ollama didn't answer with a model list (stopped, or not Ollama).
 pub(crate) async fn model_present_at(base_url: &str, model: &str) -> Option<ModelPresence> {
     let native = crate::ollama_chat::native_base(base_url);
-    let client = crate::llm_client::direct_to_loopback(reqwest::Client::builder(), &native)
+    let client = crate::llm_client::ai_client(&native)
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(5))
         .build()

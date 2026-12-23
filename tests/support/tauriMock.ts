@@ -133,6 +133,7 @@ export async function installTauriMock(
         meetings_store_load: stored,
         meeting_provider_is_local: true,
         meeting_recording_status: null,
+        note_recordings: [],
         "plugin:app|version": "9.8.7",
         // What a successful run hands back, so the screens can show the result.
         meeting_call_transcript: {
