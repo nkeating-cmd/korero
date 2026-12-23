@@ -731,7 +731,7 @@ async noteStartDictation() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async noteStopDictation(postProcess: boolean) : Promise<Result<string, string>> {
+async noteStopDictation(postProcess: boolean) : Promise<Result<NoteDictation, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("note_stop_dictation", { postProcess }) };
 } catch (e) {
@@ -742,6 +742,39 @@ async noteStopDictation(postProcess: boolean) : Promise<Result<string, string>> 
 async noteCancelDictation() : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("note_cancel_dictation") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kōrero 1.60: note dictations whose words never reached a note, newest first.
+ */
+async noteRecordings() : Promise<Result<NoteRecording[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("note_recordings") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kōrero 1.60: transcribe one of them again. The audio stays until the page deletes it.
+ */
+async noteRetryRecording(name: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("note_retry_recording", { name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kōrero 1.60: the words are safely in a note, or the person doesn't want them.
+ */
+async noteDeleteRecording(name: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("note_delete_recording", { name }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1734,6 +1767,28 @@ export type ModelPresence =
 export type ModelInfo = { id: string; name: string; description: string; filename: string; url: string | null; sha256: string | null; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; is_directory: boolean; engine_type: EngineType; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean }
 export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null }
 export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "min_10" | "min_15" | "hour_1" | "sec_15"
+/**
+ * What came of a note dictation.
+ */
+export type NoteDictation = { text: string; 
+/**
+ * The saved audio. The page deletes it (`note_delete_recording`) once the words
+ * are in the note. `None` when nothing was said, or it could not be saved.
+ */
+recording: string | null; 
+/**
+ * Why there is no text, when there should have been.
+ */
+error: string | null; 
+/**
+ * The microphone was disconnected part-way.
+ */
+mic_lost: boolean }
+export type NoteRecording = { name: string; 
+/**
+ * When it was made, in milliseconds since 1970.
+ */
+at: number; seconds: number }
 export type OrtAcceleratorSetting = "auto" | "cpu" | "cuda" | "directml" | "rocm"
 export type OverlayPosition = "none" | "top" | "bottom"
 export type PaginatedHistory = { entries: HistoryEntry[]; has_more: boolean }

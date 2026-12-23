@@ -32,6 +32,7 @@ mod input;
 mod learning; // Kōrero 1.52 (B14): mishearings learnt from the user's corrections
 mod llm_client;
 mod local_runtime; // Kōrero 1.49 (D-014): Kōrero's own Ollama
+mod note_recordings; // Kōrero 1.60: a note dictation's audio, until its words are safe
 mod notes_parts; // Kōrero 1.44: long meetings read in parts
 mod ollama_chat; // Kōrero 1.43: native Ollama chat with a sized context
 mod managers;
@@ -647,6 +648,9 @@ pub(crate) fn specta_builder() -> Builder<tauri::Wry> {
             commands::notes::note_start_dictation,
             commands::notes::note_stop_dictation,
             commands::notes::note_cancel_dictation,
+            commands::notes::note_recordings, // Kōrero 1.60
+            commands::notes::note_retry_recording, // Kōrero 1.60
+            commands::notes::note_delete_recording, // Kōrero 1.60
             // Kōrero fork (v1.12.0): crash-report controls.
             crash::set_save_crash_reports,
             crash::open_crash_reports_dir,
