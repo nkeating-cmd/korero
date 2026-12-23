@@ -8,7 +8,7 @@
 
 Many AI note-takers send every word of a meeting to a cloud service, often overseas, and some join the call as a bot. Kōrero does the listening, the transcript and the speaker labels on your own laptop, so it suits conversations you would not paste into a website.
 
-Current version: **v1.59.0** ([release notes](https://github.com/nkeating-cmd/korero/releases/tag/v1.59.0)).
+Current version: **v1.60.0** ([release notes](https://github.com/nkeating-cmd/korero/releases/tag/v1.60.0)).
 
 ## Who it is for
 
