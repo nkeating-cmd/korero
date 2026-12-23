@@ -287,9 +287,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
             "undo_cancel" => {
                 let _ = transcription_coordinator::undo_cancel_dictation(app.clone());
             }
-            "quit" => {
-                app.exit(0);
-            }
+            "quit" => tray::quit(app),
             id if id.starts_with("model_select:") => {
                 let model_id = id.strip_prefix("model_select:").unwrap().to_string();
                 let current_model = settings::get_settings(app).selected_model;

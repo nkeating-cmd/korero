@@ -87,6 +87,39 @@ pub fn get_icon_path(theme: AppTheme, state: TrayIconState) -> &'static str {
     }
 }
 
+/// Kōrero 1.60: Quit in the tray menu. During a meeting it asks first, because the
+/// meeting ends there. Only here: when Windows shuts down, nothing may stand in the way.
+pub fn quit(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    static ASKING: AtomicBool = AtomicBool::new(false);
+
+    if !crate::meeting::is_meeting_active() {
+        app.exit(0);
+        return;
+    }
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let strings = get_tray_translations(Some(settings::get_settings(app).app_language));
+    let handle = app.clone();
+    app.dialog()
+        .message(strings.quit_meeting_text)
+        .title(strings.quit_meeting_title)
+        .kind(MessageDialogKind::Warning)
+        // Closing the question, or Escape, counts as the second button.
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            strings.quit_meeting_quit,
+            strings.quit_meeting_stay,
+        ))
+        .show(move |quit| {
+            ASKING.store(false, Ordering::SeqCst);
+            if quit {
+                handle.exit(0);
+            }
+        });
+}
+
 pub fn change_tray_icon(app: &AppHandle, icon: TrayIconState) {
     let tray = app.state::<TrayIcon>();
     let theme = get_current_theme(app);

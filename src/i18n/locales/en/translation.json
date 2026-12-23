@@ -7,7 +7,11 @@
     "model": "Model",
     "quit": "Quit",
     "cancel": "Cancel",
-    "undoCancel": "Undo cancel (bring back the dictation)"
+    "undoCancel": "Undo cancel (bring back the dictation)",
+    "quitMeetingTitle": "A meeting is being recorded",
+    "quitMeetingText": "If you quit now, the recording ends and the transcript so far is lost. The audio recorded so far stays on this computer.",
+    "quitMeetingStay": "Keep recording",
+    "quitMeetingQuit": "Quit anyway"
   },
   "sidebar": {
     "general": "General",
