@@ -160,6 +160,27 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      # Kōrero 1.60: no test starts the whole app, so a build that closed itself
+      # within a second of opening passed every check. Runs from a portable
+      # folder of its own; a debug build has no pages to show, only the backend.
+      - name: The app starts and stays open
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          cargo build --locked --bin korero
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $dir = "target\debug"
+          Set-Content "$dir\portable" "Handy Portable Mode" -NoNewline
+          $app = Start-Process "$dir\korero.exe" -PassThru -RedirectStandardError start.err -RedirectStandardOutput start.out
+          $null = $app.Handle
+          $closed = $app.WaitForExit(30000)
+          $log = "$dir\Data\logs\korero.log"
+          Get-Content start.err, $log -ErrorAction SilentlyContinue | Select-Object -Last 60
+          if ($closed) { Write-Error "Korero closed by itself (exit $($app.ExitCode))"; exit 1 }
+          Stop-Process -Id $app.Id -Force
+          if (-not (Select-String $log -Pattern "Model pre-warm initiated" -Quiet)) { Write-Error "Startup never finished"; exit 1 }
+          Remove-Item "$dir\portable", "$dir\Data" -Recurse -Force -ErrorAction SilentlyContinue
+
   release:
     # On v* tags. Korero (v1.19.3): the signed build runs ONLY when the updater
     # signing key + password are configured as repo secrets. This was the
