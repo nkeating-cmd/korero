@@ -10,6 +10,11 @@
  * - HistoryUpdatePayload::Updated event keeps the frontend in sync after save.
  * - Copy button copies the effective text (post-processed if present, else raw).
  * - "⚠ Post-processing unavailable" indicator when PP was requested but failed.
+ *
+ * Kōrero 1.61: text first. Entries are grouped under Today, Yesterday and the
+ * date, each with its time; the words are in plain type; the actions show on
+ * hover or keyboard focus; and the audio player opens only when Play is used.
+ * About twice as many dictations fit on the screen. Every action is kept.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -23,6 +28,7 @@ import {
   Copy,
   FolderOpen,
   Pencil,
+  Play,
   RotateCcw,
   Search,
   Sparkles,
@@ -44,6 +50,7 @@ import { useOsType } from "@/hooks/useOsType";
 import { useSettings } from "@/hooks/useSettings";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { formatDateTime } from "@/utils/dateFormat";
+import { dayHeading, groupByDay, relativeDay, timeOfDay } from "./historyDays";
 import { AudioPlayer } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
@@ -124,7 +131,7 @@ const isLoopbackUrl = (url: string): boolean => {
 };
 
 export const HistorySettings: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const osType = useOsType();
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -383,6 +390,7 @@ export const HistorySettings: React.FC = () => {
   // ---------------------------------------------------------------------------
 
   const shown = found ?? entries;
+  const now = new Date();
   let content: React.ReactNode;
 
   if (searchFailed) {
@@ -412,21 +420,35 @@ export const HistorySettings: React.FC = () => {
   } else {
     content = (
       <>
-        <div className="divide-y divide-mid-gray/20">
-          {shown.map((entry) => (
-            <HistoryEntryComponent
-              key={entry.id}
-              entry={entry}
-              onToggleSaved={() => toggleSaved(entry.id)}
-              onCopyText={copyToClipboard}
-              getAudioUrl={getAudioUrl}
-              deleteAudio={deleteAudioEntry}
-              retryTranscription={retryHistoryEntry}
-              tidyReo={tidyReoAvailable ? tidyReoEntry : undefined}
-              onEntryUpdated={handleEntryUpdated}
-            />
-          ))}
-        </div>
+        {groupByDay(shown).map((day) => {
+          const named = relativeDay(day.first, now);
+          const heading = named
+            ? t(`settings.history.${named}`)
+            : dayHeading(day.first, now, i18n.language);
+          return (
+            <section key={day.key} aria-label={heading}>
+              {/* Kōrero 1.61: one heading per day, so each entry shows only its time. */}
+              <h3 className="sticky top-0 z-10 px-4 pt-3 pb-1.5 bg-background text-xs font-medium text-mid-gray uppercase tracking-wide border-b border-mid-gray/10">
+                {heading}
+              </h3>
+              <div className="divide-y divide-mid-gray/10">
+                {day.entries.map((entry) => (
+                  <HistoryEntryComponent
+                    key={entry.id}
+                    entry={entry}
+                    onToggleSaved={() => toggleSaved(entry.id)}
+                    onCopyText={copyToClipboard}
+                    getAudioUrl={getAudioUrl}
+                    deleteAudio={deleteAudioEntry}
+                    retryTranscription={retryHistoryEntry}
+                    tidyReo={tidyReoAvailable ? tidyReoEntry : undefined}
+                    onEntryUpdated={handleEntryUpdated}
+                  />
+                ))}
+              </div>
+            </section>
+          );
+        })}
         {!found && <div ref={sentinelRef} className="h-1" />}
       </>
     );
@@ -547,6 +569,9 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   const [editText, setEditText] = useState("");
   const [saving, setSaving] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
+  // Kōrero 1.61: the recording's address once Play is used; the player shows then.
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
   // v1.16.0: click any word in the transcript to teach a correction —
   // History is where mistakes get noticed, so it's a teaching surface.
   const [teachWord, setTeachWord] = useState<string | null>(null);
@@ -590,10 +615,20 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
     }
   }, [editing]);
 
-  const handleLoadAudio = useCallback(
-    () => getAudioUrl(entry.file_name),
-    [getAudioUrl, entry.file_name],
-  );
+  const handlePlay = async () => {
+    if (audioUrl) {
+      setAudioUrl(null);
+      return;
+    }
+    setOpening(true);
+    try {
+      const url = await getAudioUrl(entry.file_name);
+      if (url) setAudioUrl(url);
+      else toast.error(t("settings.history.playError"));
+    } finally {
+      setOpening(false);
+    }
+  };
 
   const handleCopyText = () => {
     if (!hasTranscription) return;
@@ -804,303 +839,362 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   };
 
   const formattedDate = formatDateTime(String(entry.timestamp), i18n.language);
+  // Kōrero 1.61: the actions stay in view while in use, not only on hover.
+  const busy =
+    editing || retrying || tidying || showCopied || saving || !!audioUrl;
 
-  return (
-    <div className="px-4 py-2 pb-5 flex flex-col gap-3">
-      {/* Header row -------------------------------------------------------- */}
-      <div className="flex justify-between items-center">
-        <p className="text-sm font-medium">{formattedDate}</p>
-        <div className="flex items-center">
-          {editing ? (
-            <>
-              <IconButton
-                onClick={() => {
-                  void handleSaveEdit();
-                }}
-                disabled={saving}
-                title="Save correction (⌘↵)"
-              >
-                {saving ? (
-                  <span className="h-4 w-4 border-2 border-current border-t-transparent rounded-full animate-spin block" />
-                ) : (
-                  <Check width={16} height={16} />
-                )}
-              </IconButton>
-              <IconButton
-                onClick={handleCancelEdit}
-                disabled={saving}
-                title="Cancel (Esc)"
-              >
-                <X width={16} height={16} />
-              </IconButton>
-            </>
-          ) : (
-            <>
-              <IconButton
-                onClick={handleCopyText}
-                disabled={!hasTranscription || retrying}
-                title={t("settings.history.copyToClipboard")}
-              >
-                {showCopied ? (
-                  <Check width={16} height={16} />
-                ) : (
-                  <Copy width={16} height={16} />
-                )}
-              </IconButton>
-              {hasTranscription && (
-                <IconButton
-                  onClick={handleStartEdit}
-                  disabled={retrying}
-                  title="Correct this text"
-                >
-                  <Pencil width={16} height={16} />
-                </IconButton>
-              )}
-              <IconButton
-                onClick={onToggleSaved}
-                disabled={retrying}
-                active={entry.saved}
-                title={
-                  entry.saved
-                    ? t("settings.history.unsave")
-                    : t("settings.history.save")
-                }
-              >
-                <Star
-                  width={16}
-                  height={16}
-                  fill={entry.saved ? "currentColor" : "none"}
-                />
-              </IconButton>
-              <IconButton
-                onClick={handleRetranscribe}
-                disabled={retrying || !entry.has_audio}
-                title={t(
-                  entry.has_audio
-                    ? "settings.history.retranscribe"
-                    : "settings.history.retranscribeNoAudio",
-                )}
-              >
-                <RotateCcw
-                  width={16}
-                  height={16}
-                  style={
-                    retrying
-                      ? { animation: "spin 1s linear infinite reverse" }
-                      : undefined
-                  }
-                />
-              </IconButton>
-              {tidyReo && hasTranscription && (
-                <IconButton
-                  onClick={handleTidyReo}
-                  disabled={retrying || tidying}
-                  title={t("settings.history.tidyReo")}
-                >
-                  <Languages
-                    width={16}
-                    height={16}
-                    style={
-                      tidying
-                        ? { animation: "spin 1s linear infinite" }
-                        : undefined
-                    }
-                  />
-                </IconButton>
-              )}
-              <IconButton
-                onClick={handleDeleteEntry}
-                disabled={retrying}
-                title={t("settings.history.delete")}
-              >
-                <Trash2 width={16} height={16} />
-              </IconButton>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Post-processing status badge -------------------------------------- */}
-      {hasPostProcessed && !editing && (
-        <div className="flex items-center gap-1.5">
-          <Sparkles className="h-3 w-3 text-cyan-400/70 flex-shrink-0" />
-          <span className="text-xs text-cyan-400/70 font-medium">
-            Post-processed
-          </span>
-        </div>
-      )}
-      {hasCorrected && !editing && (
-        <div className="flex items-center gap-1.5">
-          <Pencil className="h-3 w-3 text-cyan-400/70 flex-shrink-0" />
-          <span className="text-xs text-cyan-400/70 font-medium">
-            {t("settings.debug.rememberAddress.corrected")}
-          </span>
-        </div>
-      )}
-      {ppFailed && !editing && (
-        <div className="flex items-center gap-1.5">
-          {/* Korero (UX round, 2026-09-02): Lucide, not a bare U+26A0. A text
-              glyph renders from the OS emoji font, so it did not match the
-              stroke weight, optical size or colour of every other icon in the
-              app -- and it is the ONE icon a user sees when something failed. */}
-          <AlertTriangle size={12} className="text-pill-warning/70 shrink-0" />
-          <span className="text-xs text-pill-warning/70">
-            {/* Kōrero 1.49: the stored reason, in the same words as Today. */}
-            {cleanupOutcome(entry).long}
-          </span>
-        </div>
-      )}
-
-      {/* Text area — edit mode -------------------------------------------- */}
+  // Kōrero 1.61: one set of actions. While editing they sit above the text;
+  // otherwise they float at the top right, shown on hover or keyboard focus
+  // (always on a touch screen, and while one of them is in use).
+  const toolbar = (
+    <div className="flex items-center">
       {editing ? (
-        <div className="flex flex-col gap-1.5">
-          <textarea
-            ref={textareaRef}
-            value={editText}
-            onChange={(e) => setEditText(e.target.value)}
-            onKeyDown={handleTextareaKeyDown}
-            rows={4}
-            className="w-full text-sm italic bg-mid-gray/10 border border-mid-gray/30 rounded-md px-3 py-2 text-text/90 resize-y focus:outline-none focus:border-cyan-400/50 select-text cursor-text"
-            placeholder="Post-processed text…"
-          />
-          <p className="text-xs text-mid-gray/40">⌘↵ to save · Esc to cancel</p>
-        </div>
+        <>
+          <IconButton
+            onClick={() => {
+              void handleSaveEdit();
+            }}
+            disabled={saving}
+            title="Save correction (⌘↵)"
+          >
+            {saving ? (
+              <span className="h-4 w-4 border-2 border-current border-t-transparent rounded-full animate-spin block" />
+            ) : (
+              <Check width={16} height={16} />
+            )}
+          </IconButton>
+          <IconButton
+            onClick={handleCancelEdit}
+            disabled={saving}
+            title="Cancel (Esc)"
+          >
+            <X width={16} height={16} />
+          </IconButton>
+        </>
       ) : (
-        /* Text area — display mode ---------------------------------------- */
-        <div className="flex flex-col gap-1.5">
-          <p
-            className={`italic text-sm pb-1 ${
-              retrying
-                ? ""
-                : hasTranscription
-                  ? "text-text/90 select-text cursor-text whitespace-pre-wrap break-words"
-                  : "text-text/40"
-            }`}
-            style={
-              retrying
-                ? { animation: "transcribe-pulse 3s ease-in-out infinite" }
-                : undefined
+        <>
+          {entry.has_audio && (
+            <IconButton
+              onClick={() => void handlePlay()}
+              disabled={opening}
+              active={!!audioUrl}
+              title={t(
+                audioUrl
+                  ? "settings.history.closePlayer"
+                  : "settings.history.play",
+              )}
+            >
+              <Play width={16} height={16} />
+            </IconButton>
+          )}
+          <IconButton
+            onClick={handleCopyText}
+            disabled={!hasTranscription || retrying}
+            title={t("settings.history.copyToClipboard")}
+          >
+            {showCopied ? (
+              <Check width={16} height={16} />
+            ) : (
+              <Copy width={16} height={16} />
+            )}
+          </IconButton>
+          {hasTranscription && (
+            <IconButton
+              onClick={handleStartEdit}
+              disabled={retrying}
+              title="Correct this text"
+            >
+              <Pencil width={16} height={16} />
+            </IconButton>
+          )}
+          <IconButton
+            onClick={onToggleSaved}
+            disabled={retrying}
+            active={entry.saved}
+            title={
+              entry.saved
+                ? t("settings.history.unsave")
+                : t("settings.history.save")
             }
           >
-            {retrying && (
-              <style>{`
+            <Star
+              width={16}
+              height={16}
+              fill={entry.saved ? "currentColor" : "none"}
+            />
+          </IconButton>
+          <IconButton
+            onClick={handleRetranscribe}
+            disabled={retrying || !entry.has_audio}
+            title={t(
+              entry.has_audio
+                ? "settings.history.retranscribe"
+                : "settings.history.retranscribeNoAudio",
+            )}
+          >
+            <RotateCcw
+              width={16}
+              height={16}
+              style={
+                retrying
+                  ? { animation: "spin 1s linear infinite reverse" }
+                  : undefined
+              }
+            />
+          </IconButton>
+          {tidyReo && hasTranscription && (
+            <IconButton
+              onClick={handleTidyReo}
+              disabled={retrying || tidying}
+              title={t("settings.history.tidyReo")}
+            >
+              <Languages
+                width={16}
+                height={16}
+                style={
+                  tidying ? { animation: "spin 1s linear infinite" } : undefined
+                }
+              />
+            </IconButton>
+          )}
+          <IconButton
+            onClick={handleDeleteEntry}
+            disabled={retrying}
+            title={t("settings.history.delete")}
+          >
+            <Trash2 width={16} height={16} />
+          </IconButton>
+        </>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="group relative px-4 py-2.5 flex gap-3">
+      {/* Kōrero 1.61: the time, with the full date on hover; the day is the heading. */}
+      <time
+        className="w-16 shrink-0 pt-0.5 text-xs text-mid-gray tabular-nums"
+        dateTime={new Date(entry.timestamp * 1000).toISOString()}
+        title={formattedDate}
+      >
+        {timeOfDay(entry.timestamp, i18n.language)}
+        {entry.saved && (
+          <Star
+            className="inline-block ml-1 -mt-0.5 h-3 w-3 text-logo-primary"
+            fill="currentColor"
+            aria-hidden="true"
+          />
+        )}
+      </time>
+      <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+        {editing && <div className="flex justify-end">{toolbar}</div>}
+        {/* Text area — edit mode -------------------------------------------- */}
+        {editing ? (
+          <div className="flex flex-col gap-1.5">
+            <textarea
+              ref={textareaRef}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              onKeyDown={handleTextareaKeyDown}
+              rows={4}
+              className="w-full text-sm bg-mid-gray/10 border border-mid-gray/30 rounded-md px-3 py-2 text-text/90 resize-y focus:outline-none focus:border-cyan-400/50 select-text cursor-text"
+              placeholder="Post-processed text…"
+            />
+            <p className="text-xs text-mid-gray/40">
+              ⌘↵ to save · Esc to cancel
+            </p>
+          </div>
+        ) : (
+          /* Text area — display mode ---------------------------------------- */
+          <div className="flex flex-col gap-1.5">
+            <p
+              className={`text-sm leading-relaxed ${
+                retrying
+                  ? ""
+                  : hasTranscription
+                    ? "text-text/90 select-text cursor-text whitespace-pre-wrap break-words"
+                    : "text-text/40"
+              }`}
+              style={
+                retrying
+                  ? { animation: "transcribe-pulse 3s ease-in-out infinite" }
+                  : undefined
+              }
+            >
+              {retrying && (
+                <style>{`
                 @keyframes transcribe-pulse {
                   0%, 100% { color: color-mix(in srgb, var(--color-text) 40%, transparent); }
                   50%       { color: color-mix(in srgb, var(--color-text) 90%, transparent); }
                 }
               `}</style>
-            )}
-            {retrying ? (
-              t("settings.history.transcribing")
-            ) : hasTranscription ? (
-              <ClickableWords
-                text={effectiveText}
-                onWordClick={(w) => setTeachWord(w)}
+              )}
+              {retrying ? (
+                t("settings.history.transcribing")
+              ) : hasTranscription ? (
+                <ClickableWords
+                  text={effectiveText}
+                  onWordClick={(w) => setTeachWord(w)}
+                />
+              ) : (
+                t("settings.history.transcriptionFailed")
+              )}
+            </p>
+
+            {/* v1.16.0: teach form, prefilled from the clicked word. */}
+            {teachWord !== null && (
+              <AddCorrectionInline
+                initialWrong={teachWord}
+                onDone={() => setTeachWord(null)}
               />
-            ) : (
-              t("settings.history.transcriptionFailed")
             )}
-          </p>
 
-          {/* v1.16.0: teach form, prefilled from the clicked word. */}
-          {teachWord !== null && (
-            <AddCorrectionInline
-              initialWrong={teachWord}
-              onDone={() => setTeachWord(null)}
-            />
-          )}
-
-          {/* Kōrero 1.51: learn an address the user just corrected. */}
-          {learn.length > 0 && (
-            <div
-              className="flex flex-col gap-1.5 rounded-md border border-cyan-400/30 bg-cyan-400/5 px-3 py-2"
-              role="group"
-              aria-label={t("settings.debug.rememberAddress.title")}
-            >
-              <span className="text-xs font-medium text-text/90">
-                {t("settings.debug.rememberAddress.title")}
-              </span>
-              {learn.map((c) => (
-                <span key={c.heard} className="text-xs text-text/70">
-                  {t("settings.debug.rememberAddress.body", {
-                    heard: c.heard,
-                    means: c.means,
-                  })}
-                </span>
-              ))}
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={() => {
-                    const known = getSetting("known_addresses") || [];
-                    const add = learn
-                      .map((c) => c.means)
-                      .filter(
-                        (m, i, all) =>
-                          !known.includes(m) && all.indexOf(m) === i,
-                      );
-                    if (add.length)
-                      updateSetting("known_addresses", [...known, ...add]);
-                    const taught = corrections.addMany(
-                      learn.map((c) => ({ wrong: c.heard, right: c.means })),
-                    );
-                    if (taught > 0 || add.length > 0)
-                      for (const c of learn)
-                        toast.success(
-                          t("settings.debug.rememberAddress.done", {
-                            means: c.means,
-                          }),
-                        );
-                    setLearn([]);
-                  }}
-                >
-                  {t("settings.debug.rememberAddress.remember")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setLearn([])}
-                >
-                  {t("settings.debug.rememberAddress.notNow")}
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {/* Show / hide original raw transcription ---------------------- */}
-          {(hasPostProcessed || hasCorrected) && !retrying && (
-            <div className="flex flex-col gap-1">
-              <button
-                onClick={() => setShowOriginal((v) => !v)}
-                className="flex items-center gap-1 text-xs text-mid-gray/40 hover:text-mid-gray/70 transition-colors w-fit"
+            {/* Kōrero 1.51: learn an address the user just corrected. */}
+            {learn.length > 0 && (
+              <div
+                className="flex flex-col gap-1.5 rounded-md border border-cyan-400/30 bg-cyan-400/5 px-3 py-2"
+                role="group"
+                aria-label={t("settings.debug.rememberAddress.title")}
               >
-                {showOriginal ? (
-                  <ChevronUp width={12} height={12} />
-                ) : (
-                  <ChevronDown width={12} height={12} />
-                )}
-                {showOriginal ? "Hide original" : "Show original transcription"}
-              </button>
-              {showOriginal && (
-                <p className="text-xs text-mid-gray/60 italic select-text cursor-text whitespace-pre-wrap break-words bg-mid-gray/10 rounded-md px-3 py-2 mt-0.5">
-                  {/* v1.16.0: the RAW transcript is where the transcriber's
-                      actual mistakes live — clickable too. */}
-                  <ClickableWords
-                    text={entry.transcription_text}
-                    onWordClick={(w) => setTeachWord(w)}
+                <span className="text-xs font-medium text-text/90">
+                  {t("settings.debug.rememberAddress.title")}
+                </span>
+                {learn.map((c) => (
+                  <span key={c.heard} className="text-xs text-text/70">
+                    {t("settings.debug.rememberAddress.body", {
+                      heard: c.heard,
+                      means: c.means,
+                    })}
+                  </span>
+                ))}
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      const known = getSetting("known_addresses") || [];
+                      const add = learn
+                        .map((c) => c.means)
+                        .filter(
+                          (m, i, all) =>
+                            !known.includes(m) && all.indexOf(m) === i,
+                        );
+                      if (add.length)
+                        updateSetting("known_addresses", [...known, ...add]);
+                      const taught = corrections.addMany(
+                        learn.map((c) => ({ wrong: c.heard, right: c.means })),
+                      );
+                      if (taught > 0 || add.length > 0)
+                        for (const c of learn)
+                          toast.success(
+                            t("settings.debug.rememberAddress.done", {
+                              means: c.means,
+                            }),
+                          );
+                      setLearn([]);
+                    }}
+                  >
+                    {t("settings.debug.rememberAddress.remember")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setLearn([])}
+                  >
+                    {t("settings.debug.rememberAddress.notNow")}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Kōrero 1.61: what happened to the words, in one small line under them. */}
+        {!editing &&
+          (hasPostProcessed ||
+            hasCorrected ||
+            ppFailed ||
+            !entry.has_audio) && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {/* Post-processing status badge -------------------------------------- */}
+              {hasPostProcessed && (
+                <div className="flex items-center gap-1.5">
+                  <Sparkles className="h-3 w-3 text-cyan-400/70 flex-shrink-0" />
+                  <span className="text-xs text-cyan-400/70 font-medium">
+                    Post-processed
+                  </span>
+                </div>
+              )}
+              {hasCorrected && (
+                <div className="flex items-center gap-1.5">
+                  <Pencil className="h-3 w-3 text-cyan-400/70 flex-shrink-0" />
+                  <span className="text-xs text-cyan-400/70 font-medium">
+                    {t("settings.debug.rememberAddress.corrected")}
+                  </span>
+                </div>
+              )}
+              {ppFailed && (
+                <div className="flex items-center gap-1.5">
+                  {/* Korero (UX round, 2026-09-02): Lucide, not a bare U+26A0. A text
+                glyph renders from the OS emoji font, so it did not match the
+                stroke weight, optical size or colour of every other icon in the
+                app -- and it is the ONE icon a user sees when something failed. */}
+                  <AlertTriangle
+                    size={12}
+                    className="text-pill-warning/70 shrink-0"
                   />
-                </p>
+                  <span className="text-xs text-pill-warning/70">
+                    {/* Kōrero 1.49: the stored reason, in the same words as Today. */}
+                    {cleanupOutcome(entry).long}
+                  </span>
+                </div>
+              )}
+
+              {!entry.has_audio && (
+                <span className="text-xs text-text/50">
+                  {t("settings.history.noAudio")}
+                </span>
+              )}
+              {/* Show / hide original raw transcription ---------------------- */}
+              {(hasPostProcessed || hasCorrected) && !retrying && (
+                <button
+                  onClick={() => setShowOriginal((v) => !v)}
+                  className="flex items-center gap-1 text-xs text-mid-gray/60 hover:text-mid-gray transition-colors w-fit"
+                >
+                  {showOriginal ? (
+                    <ChevronUp width={12} height={12} />
+                  ) : (
+                    <ChevronDown width={12} height={12} />
+                  )}
+                  {showOriginal
+                    ? "Hide original"
+                    : "Show original transcription"}
+                </button>
               )}
             </div>
           )}
+        {showOriginal && !editing && !retrying && (
+          <p className="text-xs text-mid-gray/70 select-text cursor-text whitespace-pre-wrap break-words bg-mid-gray/10 rounded-md px-3 py-2">
+            {/* v1.16.0: the RAW transcript is where the transcriber's
+                actual mistakes live — clickable too. */}
+            <ClickableWords
+              text={entry.transcription_text}
+              onWordClick={(w) => setTeachWord(w)}
+            />
+          </p>
+        )}
+        {audioUrl && <AudioPlayer src={audioUrl} autoPlay className="w-full" />}
+      </div>
+      {!editing && (
+        <div
+          className={`absolute right-3 top-1 rounded-md border border-mid-gray/20 bg-background shadow-sm transition-opacity ${
+            busy
+              ? "opacity-100"
+              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+          }`}
+        >
+          {toolbar}
         </div>
-      )}
-
-      {entry.has_audio ? (
-        <AudioPlayer onLoadRequest={handleLoadAudio} className="w-full" />
-      ) : (
-        <p className="text-xs text-text/50">{t("settings.history.noAudio")}</p>
       )}
     </div>
   );

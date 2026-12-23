@@ -95,6 +95,38 @@ test("a dictation without its recording keeps its words, and search finds it", a
   await expect(page.getByText("Book the room in Ōtaki")).toBeVisible();
 });
 
+test.describe("History by day", () => {
+  // The dictations' day depends on the time zone; Kōrero's people are in New Zealand.
+  test.use({ timezoneId: "Pacific/Auckland" });
+  test("History shows words first, by day, and opens the player only on Play (1.61)", async ({
+    page,
+  }) => {
+    await installTauriMock(page, [], {
+      get_app_settings: asked,
+      get_history_entries: { entries, has_more: false },
+      get_audio_file_path: "/recordings/handy-2.wav",
+    });
+    await openHistory(page);
+    // Both are from 20 November 2025, so they sit under one dated heading.
+    await expect(
+      page.getByRole("heading", { name: /20 November 2025/ }),
+    ).toHaveCount(1);
+    await expect(
+      page.getByText("Send Mere the agenda for Thursday"),
+    ).toBeVisible();
+    await expect(page.locator("audio")).toHaveCount(0);
+    // Only the dictation that still has its recording can be played.
+    await expect(page.getByTitle("Play the recording")).toHaveCount(1);
+    await page.getByTitle("Play the recording").click();
+    await expect
+      .poll(() => argsOf(page, "get_audio_file_path"))
+      .toEqual({ fileName: "handy-2.wav" });
+    await expect(page.locator("audio")).toHaveCount(1);
+    await page.getByTitle("Close the player").click();
+    await expect(page.locator("audio")).toHaveCount(0);
+  });
+});
+
 const left = { name: "note-1763600000000.wav", at: 1763600000000, seconds: 75 };
 const openNotes = async (page: Page) => {
   await page.goto("/");

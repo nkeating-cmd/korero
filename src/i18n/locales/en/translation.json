@@ -542,7 +542,12 @@
       "tidyReo": "Tidy te reo (local model)",
       "tidyReoError": "Could not tidy te reo: {{error}}",
       "transcribing": "Transcribing...",
-      "transcriptionFailed": "Transcription failed. You can re-transcribe using the retry icon."
+      "transcriptionFailed": "Transcription failed. You can re-transcribe using the retry icon.",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "play": "Play the recording",
+      "closePlayer": "Close the player",
+      "playError": "Couldn't open the recording."
     },
     "debug": {
       "title": "Debug",
