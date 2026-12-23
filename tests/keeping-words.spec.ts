@@ -194,6 +194,13 @@ const hold = (page: Page, cmd: string) =>
 const release = (page: Page) =>
   page.evaluate(() => (window as unknown as { release: () => void }).release());
 const editor = (page: Page) => page.locator("textarea").first();
+// 1.61: clean-up is a choice in Dictate's menu.
+const cleanUpNotes = async (page: Page) => {
+  await page.getByRole("button", { name: "Dictation options" }).click();
+  await page
+    .getByRole("menuitemradio", { name: /^Transcribe \+ clean up/ })
+    .click();
+};
 
 test("a note can't be processed while a left-over dictation is on its way in", async ({
   page,
@@ -204,7 +211,7 @@ test("a note can't be processed while a left-over dictation is on its way in", a
   });
   await hold(page, "note_retry_recording");
   await openNotes(page);
-  await page.getByRole("button", { name: "Transcribe + clean up" }).click();
+  await cleanUpNotes(page);
   await editor(page).fill("Old text");
   const process = page.getByRole("button", { name: "Process note" });
   await expect(process).toBeEnabled();
@@ -221,7 +228,7 @@ test("a note is locked while it is processed, and Undo brings it back", async ({
   await installTauriMock(page, [], { note_post_process: "Cleaned" });
   await hold(page, "note_post_process");
   await openNotes(page);
-  await page.getByRole("button", { name: "Transcribe + clean up" }).click();
+  await cleanUpNotes(page);
   await editor(page).fill("Old text");
   await page.getByRole("button", { name: "Process note" }).click();
   await expect(editor(page)).not.toBeEditable();
@@ -229,6 +236,37 @@ test("a note is locked while it is processed, and Undo brings it back", async ({
   await expect(editor(page)).toHaveValue("Cleaned");
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(editor(page)).toHaveValue("Old text");
+});
+
+test("a note's controls fit on one line, with its settings one click away", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 640 });
+  await installTauriMock(page);
+  await openNotes(page);
+  const editorCard = page.getByRole("region", { name: "Note editor" });
+  const bar = await editorCard
+    .getByRole("toolbar", { name: "Note" })
+    .boundingBox();
+  expect(bar?.height).toBeLessThan(48);
+  await expect(
+    editorCard.getByText("Speech model", { exact: true }),
+  ).toHaveCount(0);
+
+  const settings = page.getByRole("button", { name: "Note settings" });
+  await settings.click();
+  const panel = page.getByRole("dialog", { name: "Note settings" });
+  await expect(panel.getByText("Speech model", { exact: true })).toBeVisible();
+  await expect(panel.getByText("AI model", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(settings).toBeFocused();
+
+  // Clean-up is a choice in Dictate's menu, and Dictate says when it is on.
+  await cleanUpNotes(page);
+  await expect(
+    page.getByRole("button", { name: "Dictate + clean up" }),
+  ).toBeVisible();
 });
 
 test("keeping words for a shorter time asks first", async ({ page }) => {
