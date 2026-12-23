@@ -176,6 +176,7 @@ jobs:
           $closed = $app.WaitForExit(30000)
           $log = "$dir\Data\logs\korero.log"
           Get-Content start.err, $log -ErrorAction SilentlyContinue | Select-Object -Last 60
+          Select-String start.err -Pattern "panicked at" -Context 0,2
           if ($closed) { Write-Error "Korero closed by itself (exit $($app.ExitCode))"; exit 1 }
           Stop-Process -Id $app.Id -Force
           if (-not (Select-String $log -Pattern "Model pre-warm initiated" -Quiet)) { Write-Error "Startup never finished"; exit 1 }

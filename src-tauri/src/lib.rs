@@ -1065,16 +1065,6 @@ pub fn run(cli_args: CliArgs) {
             // Kōrero (v1.13.6): age out transcribed meeting WAVs past the 30-day
             // retention window + any orphaned device-test files.
             meeting::cleanup_old_recordings(app.handle());
-            // Kōrero 1.60: words have an age limit too, and it holds for someone who has
-            // stopped dictating. An eval run leaves everything alone.
-            if !cli_args.is_eval() {
-                let history = app.state::<Arc<HistoryManager>>().inner().clone();
-                std::thread::spawn(move || {
-                    if let Err(e) = history.cleanup_old_entries() {
-                        log::warn!("History clean-up at startup failed: {e}");
-                    }
-                });
-            }
             // Kōrero (v1.16.0): one-shot update notification (fork repo only;
             // delayed 8 s; silent on any failure).
             // Kōrero (v1.40.0): an eval run makes no network request at all.
@@ -1120,6 +1110,16 @@ pub fn run(cli_args: CliArgs) {
             asset_scope::allow_at_startup(&app_handle);
 
             initialize_core_logic(&app_handle);
+            // Kōrero 1.60: words have an age limit too, and it holds for someone who has
+            // stopped dictating. An eval run leaves everything alone.
+            if !cli_args.is_eval() {
+                let history = app.state::<Arc<HistoryManager>>().inner().clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = history.cleanup_old_entries() {
+                        log::warn!("History clean-up at startup failed: {e}");
+                    }
+                });
+            }
 
             // Kōrero (v1.40.0, M1b): evaluation run — no tray, no window; run
             // the harness on a std thread (block_on bridges the async import
