@@ -22,6 +22,8 @@ const PLAIN_NOTICES = {
   "notice-mic-lost": "overlay.micLost",
   "notice-in-meeting": "overlay.inMeeting",
   "notice-late-copied": "overlay.lateCopied",
+  "notice-no-start": "overlay.noStart",
+  "notice-note-recording": "overlay.noteRecording",
 } as const;
 const plainNotice = (s: OverlayState): string | undefined => (PLAIN_NOTICES as Record<string, string>)[s];
 
@@ -85,6 +87,8 @@ const RecordingOverlay: React.FC = () => {
   // Kōrero 1.42: what the pill says about itself.
   const [nz, setNz] = useState(false);
   const [promptName, setPromptName] = useState<string | null>(null);
+  // Kōrero 1.60: named for a few seconds when the chosen microphone is missing.
+  const [micName, setMicName] = useState<string | null>(null);
   const startedAtRef = useRef<number | null>(null);
   const visibleRef = useRef(false);
   const stateRef = useRef<OverlayState>("recording");
@@ -136,7 +140,12 @@ const RecordingOverlay: React.FC = () => {
         listen<string | null>("overlay-prompt", (event) => {
           setPromptName(event.payload?.trim() || null);
         }),
+        listen<string>("overlay-microphone", (event) => {
+          // Windows says "Microphone (BRIO)": the part in brackets tells them apart.
+          setMicName(/\((.+)\)\s*$/.exec(event.payload)?.[1] ?? event.payload);
+        }),
         listen("hide-overlay", () => {
+          setMicName(null);
           visibleRef.current = false;
           startedAtRef.current = null;
           setIsVisible(false);
@@ -164,6 +173,12 @@ const RecordingOverlay: React.FC = () => {
       unlisteners.forEach((u) => u());
     };
   }, []);
+
+  useEffect(() => {
+    if (!micName) return;
+    const t = window.setTimeout(() => setMicName(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [micName]);
 
   // The hands-free clock ticks once a second while it is showing.
   useEffect(() => {
@@ -284,7 +299,12 @@ const RecordingOverlay: React.FC = () => {
       </div>
 
       <div className="overlay-middle">
-        {state === "recording" && (
+        {isRecordingState(state) && micName && (
+          <span className="pill-label notice-label" role="status">
+            {t("overlay.usingMicrophone", { name: micName })}
+          </span>
+        )}
+        {state === "recording" && !micName && (
           <>
             <div className="bars-container" aria-label="Recording audio levels">
               {levels.map((v, i) => (
@@ -306,7 +326,7 @@ const RecordingOverlay: React.FC = () => {
             )}
           </>
         )}
-        {state === "recording-latched" && (
+        {state === "recording-latched" && !micName && (
           <span className="pill-label">
             {t("overlay.lockedOn")} · <span className="pill-clock">{fmtClock(elapsed)}</span>
           </span>
@@ -366,7 +386,7 @@ const RecordingOverlay: React.FC = () => {
             {t("overlay.undo")}
           </button>
         )}
-        {(state === "notice-no-mic" || state === "notice-mic-denied" || state === "notice-mic-lost") && (
+        {(state === "notice-no-mic" || state === "notice-mic-denied" || state === "notice-mic-lost" || state === "notice-no-start") && (
           <button type="button" className="pill-text-button pill-fix" onClick={fix} title={t("overlay.fixHint")}>
             {t("overlay.fix")}
           </button>

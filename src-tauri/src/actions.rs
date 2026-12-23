@@ -809,6 +809,10 @@ impl ShortcutAction for TranscribeAction {
         if recording_error.is_none() {
             // Dynamically register the cancel shortcut in a separate task to avoid deadlock
             shortcut::register_cancel_shortcut(app);
+            // Kōrero 1.60: the chosen microphone isn't there, so say which one is in use.
+            if let Some(name) = rm.stand_in_microphone() {
+                utils::show_microphone_on_pill(app, &name);
+            }
             // Kōrero 1.45.1 (D-010): load the clean-up model while they speak.
             if self.post_process {
                 prewarm_cleanup_model(app);
@@ -832,7 +836,11 @@ impl ShortcutAction for TranscribeAction {
                     "microphone_permission_denied" => {
                         utils::show_overlay_notice(app, "notice-mic-denied", 7000)
                     }
-                    _ => utils::hide_recording_overlay(app),
+                    // Kōrero 1.60: every failure to start is said on the pill.
+                    _ if err == crate::managers::audio::ALREADY_RECORDING => {
+                        utils::show_overlay_notice(app, "notice-note-recording", 3000)
+                    }
+                    _ => utils::show_overlay_notice(app, "notice-no-start", 7000),
                 }
                 let _ = app.emit(
                     "recording-error",

@@ -432,6 +432,13 @@ pub fn show_processing_overlay(app_handle: &AppHandle, prompt_name: Option<Strin
     show_overlay_state(app_handle, "processing");
 }
 
+/// Kōrero 1.60: name the microphone on the recording pill for a few seconds.
+pub fn show_microphone_on_pill(app_handle: &AppHandle, name: &str) {
+    if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
+        let _ = overlay_window.emit("overlay-microphone", name);
+    }
+}
+
 /// Kōrero 1.42: a short notice on the pill, which then hides itself.
 ///
 /// The pill is the one part of Kōrero you can see while dictating; the main

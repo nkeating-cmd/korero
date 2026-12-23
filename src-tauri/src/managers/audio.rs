@@ -224,6 +224,23 @@ pub struct AudioRecordingManager {
     /// The microphone went away during the recording that just stopped.
     lost_mid_recording: Arc<AtomicBool>,
     held: Arc<Mutex<HeldDictation>>,
+    stand_in: Arc<Mutex<Option<String>>>,
+}
+
+/// Why a dictation can't start while a note is being dictated.
+pub const ALREADY_RECORDING: &str = "Already recording";
+
+/// Kōrero 1.60: the default microphone's name, when the chosen one isn't in the list.
+fn stand_in_for<'a>(
+    chosen: &str,
+    mut connected: impl Iterator<Item = (&'a str, bool)> + Clone,
+) -> Option<String> {
+    if connected.clone().any(|(name, _)| name == chosen) {
+        return None;
+    }
+    connected
+        .find(|(_, is_default)| *is_default)
+        .map(|(name, _)| name.to_string())
 }
 
 impl AudioRecordingManager {
@@ -249,6 +266,7 @@ impl AudioRecordingManager {
             close_generation: Arc::new(AtomicU64::new(0)),
             lost_mid_recording: Arc::new(AtomicBool::new(false)),
             held: Arc::new(Mutex::new(HeldDictation::default())),
+            stand_in: Arc::new(Mutex::new(None)),
         };
 
         // Always-on?  Open immediately.
@@ -261,7 +279,13 @@ impl AudioRecordingManager {
 
     /* ---------- helper methods --------------------------------------------- */
 
+    /// Kōrero 1.60: the microphone in use because the chosen one isn't connected.
+    pub fn stand_in_microphone(&self) -> Option<String> {
+        self.stand_in.lock().unwrap().clone()
+    }
+
     fn get_effective_microphone_device(&self, settings: &AppSettings) -> Option<cpal::Device> {
+        *self.stand_in.lock().unwrap() = None;
         // Check if we're in clamshell mode and have a clamshell microphone configured
         let use_clamshell_mic = if let Ok(is_clamshell) = clamshell::is_clamshell() {
             is_clamshell && settings.clamshell_microphone.is_some()
@@ -277,10 +301,18 @@ impl AudioRecordingManager {
 
         // Find the device by name
         match list_input_devices() {
-            Ok(devices) => devices
-                .into_iter()
-                .find(|d| d.name == *device_name)
-                .map(|d| d.device),
+            Ok(devices) => {
+                let names = devices.iter().map(|d| (d.name.as_str(), d.is_default));
+                let stand_in = stand_in_for(device_name, names);
+                if let Some(name) = &stand_in {
+                    info!("The chosen microphone isn't connected; using '{name}'");
+                }
+                *self.stand_in.lock().unwrap() = stand_in;
+                devices
+                    .into_iter()
+                    .find(|d| d.name == *device_name)
+                    .map(|d| d.device)
+            }
             Err(e) => {
                 debug!("Failed to list devices, using default: {}", e);
                 None
@@ -524,7 +556,7 @@ impl AudioRecordingManager {
             }
             Err("Recorder not available".to_string())
         } else {
-            Err("Already recording".to_string())
+            Err(ALREADY_RECORDING.to_string())
         }
     }
 
@@ -636,6 +668,16 @@ impl AudioRecordingManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stand_in_is_named_only_when_the_chosen_microphone_is_missing() {
+        let connected = [("Headset", false), ("Laptop", true)];
+        let on = |chosen| stand_in_for(chosen, connected.into_iter());
+        assert_eq!(on("Headset"), None);
+        assert_eq!(on("Laptop"), None);
+        assert_eq!(on("BRIO"), Some("Laptop".to_string()));
+        assert_eq!(stand_in_for("BRIO", std::iter::empty()), None);
+    }
 
     #[test]
     fn a_cancelled_dictation_comes_back_whole() {

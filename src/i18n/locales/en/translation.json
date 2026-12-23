@@ -817,6 +817,9 @@
     "undoHint": "Bring the dictation back and write it out",
     "lateCopied": "Ready · Ctrl+V to paste",
     "inMeeting": "A meeting is being recorded",
+    "noStart": "Microphone didn't start",
+    "noteRecording": "A note is being dictated",
+    "usingMicrophone": "Using {{name}}",
     "fix": "Fix",
     "fixHint": "Open the microphone settings in Kōrero"
   },
