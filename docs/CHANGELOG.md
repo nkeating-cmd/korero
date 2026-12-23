@@ -2,7 +2,7 @@
 
 The full notes for each release are on the [Releases page](https://github.com/nkeating-cmd/korero/releases). This file lists what changed from 1.58 on.
 
-## 1.60.0 (not released yet)
+## 1.60.0 (24 Dec 2026)
 
 Your words stay yours: easier to get back, and harder to lose by accident.
 
