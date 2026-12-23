@@ -2,6 +2,38 @@
 
 The full notes for each release are on the [Releases page](https://github.com/nkeating-cmd/korero/releases). This file lists what changed from 1.58 on.
 
+## 1.60.0 (not released yet)
+
+Your words stay yours: easier to get back, and harder to lose by accident.
+
+**Dictation**
+
+- Cancelled by mistake? The pill and the tray menu offer _Undo_ for ten seconds, and the dictation is written out as if you had stopped it. It is held in memory only.
+- Clicking Stop on the pill no longer takes the keyboard from the window you were typing in.
+- Starting a new dictation straight after the last one no longer cuts either of them off.
+- If the microphone you chose isn't connected, the pill names the one being used. If the microphone doesn't start, the pill says so.
+- With _Mute while recording_ on, cancelling no longer leaves the computer muted, and sound you had muted yourself stays muted.
+- With NZ English chosen, the speech model is told to expect English instead of guessing the language.
+
+**History**
+
+- Kōrero can keep the words of a dictation after its recording is deleted: 90 days on a new install. If you are updating, History asks once, and nothing changes until you say yes. It is under _Advanced_, _Keep the words_.
+- Search every dictation. Capitals and macrons don't matter.
+- Deleted dictations are overwritten in the database file, not only marked as free space.
+
+**Notes**
+
+- A note dictation is saved until its words are in the note. If it can't be transcribed, it waits at the top of Notes to try again or delete.
+
+**Meetings**
+
+- _Quit_ in the tray menu asks first while a meeting is being recorded. Windows can still shut down without a question.
+
+**Security**
+
+- Kōrero doesn't follow an AI server that redirects your text to another address.
+- The updater refuses an old release that is offered under a new version number.
+
 ## 1.59.0 (22 Dec 2026)
 
 Nothing you say is lost.
