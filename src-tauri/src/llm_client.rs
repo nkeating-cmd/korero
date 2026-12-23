@@ -52,6 +52,9 @@ const MODEL_LIST_CAP: usize = 16 << 20;
 
 /// What a failed reply may say about itself in an error message.
 async fn error_detail(response: reqwest::Response) -> String {
+    if response.status().is_redirection() {
+        return REDIRECTED.to_string();
+    }
     match crate::ollama_chat::read_bounded(response, ERROR_BODY_CAP).await {
         Ok(body) => summarise_error_body(&body),
         Err(_) => "the error reply was too large to read".to_string(),
@@ -300,9 +303,23 @@ pub(crate) fn direct_to_loopback(
     }
 }
 
+/// Kōrero 1.60: the client for everything that talks to an AI server.
+///
+/// It doesn't follow redirects. reqwest repeats the whole request for a 307 or 308,
+/// and drops only the usual credential headers on the way to another host, not
+/// `x-api-key`. So a server could pass your words, and that key, to an address you
+/// never chose. Downloads are different: GitHub answers them with a redirect.
+pub(crate) fn ai_client(base_url: &str) -> reqwest::ClientBuilder {
+    direct_to_loopback(reqwest::Client::builder(), base_url)
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+/// Why a redirect ended in an error. The new address is left out: it can hold a token.
+pub(crate) const REDIRECTED: &str = "The AI server sent the request on to another address, and Kōrero doesn't follow that with your text. Check the address in Settings.";
+
 fn create_client(provider: &PostProcessProvider, api_key: &str) -> Result<reqwest::Client, String> {
     let headers = build_headers(provider, api_key)?;
-    direct_to_loopback(reqwest::Client::builder(), &provider.base_url)
+    ai_client(&provider.base_url)
         .default_headers(headers)
         .timeout(LLM_REQUEST_TIMEOUT)
         .connect_timeout(LLM_CONNECT_TIMEOUT)
@@ -603,7 +620,7 @@ pub async fn send_chat_completion_meeting(
     debug!("Sending NON-STREAMING meeting completion request to: {}", url);
 
     let headers = build_headers(provider, &api_key)?;
-    let client = direct_to_loopback(reqwest::Client::builder(), &provider.base_url)
+    let client = ai_client(&provider.base_url)
         .default_headers(headers)
         .timeout(LLM_MEETING_FALLBACK_TIMEOUT)
         .connect_timeout(LLM_CONNECT_TIMEOUT)
@@ -722,7 +739,7 @@ pub async fn stream_chat_completion<F: FnMut(&str)>(
     // the read loop below, and the initial `send()` is bounded separately, so a
     // provider that never answers at all still fails fast.
     let headers = build_headers(provider, &api_key)?;
-    let client = direct_to_loopback(reqwest::Client::builder(), &provider.base_url)
+    let client = ai_client(&provider.base_url)
         .default_headers(headers)
         .connect_timeout(LLM_CONNECT_TIMEOUT)
         // Review follow-up: removing the total timeout must not leave an
@@ -1444,7 +1461,7 @@ mod korero_142_thinking_off_tests {
 
 #[cfg(test)]
 mod korero_149_proxy_tests {
-    use super::direct_to_loopback;
+    use super::{ai_client, direct_to_loopback, error_detail, REDIRECTED};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1499,7 +1516,7 @@ mod korero_149_proxy_tests {
         std::env::set_var("HTTP_PROXY", format!("http://{proxy_addr}"));
         let url = format!("http://127.0.0.1:{port}/api/tags");
         let base = format!("http://127.0.0.1:{port}/v1");
-        let direct = direct_to_loopback(reqwest::Client::builder(), &base)
+        let direct = ai_client(&base)
             .build()
             .unwrap();
         let plain = reqwest::Client::builder().build().unwrap();
@@ -1521,6 +1538,38 @@ mod korero_149_proxy_tests {
             1,
             "only the control used the proxy"
         );
+    }
+
+    /// Kōrero 1.60: text and key stay with the server you chose. The plain client is
+    /// the control: it does pass the request on.
+    #[test]
+    fn a_redirect_is_not_followed_and_the_control_does_follow_it() {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = elsewhere.local_addr().unwrap();
+        let hits = serve(
+            elsewhere,
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        );
+        let chosen = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", chosen.local_addr().unwrap());
+        let reply = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{to}/v1/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        serve(chosen, Box::leak(reply.into_boxed_str()));
+        tauri::async_runtime::block_on(async {
+            let ours = ai_client(&base).build().unwrap();
+            let r = ours.post(&base).body("words").send().await.unwrap();
+            assert_eq!(r.status().as_u16(), 307);
+            assert_eq!(error_detail(r).await, REDIRECTED);
+            assert_eq!(hits.load(Ordering::SeqCst), 0, "nothing sent on");
+
+            let plain = direct_to_loopback(reqwest::Client::builder(), &base)
+                .build()
+                .unwrap();
+            let r = plain.post(&base).body("words").send().await.unwrap();
+            assert_eq!(r.status().as_u16(), 200);
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "the control was sent on");
+        });
     }
 
     #[test]

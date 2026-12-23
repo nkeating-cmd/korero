@@ -69,7 +69,7 @@ fn parse_tags(body: &str) -> BTreeMap<String, String> {
 }
 
 async fn digests(native_base: &str) -> Result<BTreeMap<String, String>, String> {
-    let client = crate::llm_client::direct_to_loopback(reqwest::Client::builder(), native_base)
+    let client = crate::llm_client::ai_client(native_base)
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(5))
         .build()
