@@ -183,7 +183,7 @@ test("a note can't be processed while a left-over dictation is on its way in", a
   await expect(process).toBeEnabled();
 });
 
-test("words added while a note is processed are not replaced", async ({
+test("a note is locked while it is processed, and Undo brings it back", async ({
   page,
 }) => {
   await installTauriMock(page, [], { note_post_process: "Cleaned" });
@@ -192,14 +192,11 @@ test("words added while a note is processed are not replaced", async ({
   await page.getByRole("button", { name: "Transcribe + clean up" }).click();
   await editor(page).fill("Old text");
   await page.getByRole("button", { name: "Process note" }).click();
-  await editor(page).fill("Old text and more");
+  await expect(editor(page)).not.toBeEditable();
   await release(page);
-  await expect(page.getByText("so it was left as it is")).toBeVisible();
-  await expect(editor(page)).toHaveValue("Old text and more");
-  await page.getByRole("button", { name: "Replace it" }).click();
   await expect(editor(page)).toHaveValue("Cleaned");
   await page.getByRole("button", { name: "Undo" }).click();
-  await expect(editor(page)).toHaveValue("Old text and more");
+  await expect(editor(page)).toHaveValue("Old text");
 });
 
 test("keeping words for a shorter time asks first", async ({ page }) => {

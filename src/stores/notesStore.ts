@@ -343,24 +343,9 @@ export const useNotes = create<NotesState>((set, get) => ({
         toast.message("The note was deleted while it was being processed.");
         return;
       }
-      // Kōrero 1.60: the result knows nothing of words added since it was asked for.
+      // A backstop: the page locks the note meanwhile, and nothing else may add to it.
       if (now.content !== content) {
-        toast.message("You changed this note while it was being processed, so it was left as it is.", {
-          action: {
-            label: "Replace it",
-            onClick: () => {
-              const latest = get().notes.find((n) => n.id === noteId);
-              if (!latest) return;
-              set({ snapshot: { id: noteId, content: latest.content } });
-              get().patchNote(noteId, { content: out });
-              toast.success("Note replaced.", {
-                action: { label: "Undo", onClick: () => get().undo() },
-                duration: 8000,
-              });
-            },
-          },
-          duration: 15000,
-        });
+        toast.message("The note changed while it was being processed, so it was left as it is.");
         return;
       }
       set({ snapshot: { id: noteId, content } });
