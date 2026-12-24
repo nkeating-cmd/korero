@@ -78,6 +78,9 @@ pub async fn delete_model(
 /// Validates the model, updates the persisted setting, and loads the model
 /// unless the unload timeout is set to "Immediately" (in which case the model
 /// will be loaded on-demand during the next transcription).
+/// Kōrero 1.61: how long a model switch waits for a load in progress.
+const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub fn switch_active_model(app: &AppHandle, model_id: &str) -> Result<(), String> {
     let model_manager = app.state::<Arc<ModelManager>>();
     let transcription_manager = app.state::<Arc<TranscriptionManager>>();
@@ -85,9 +88,13 @@ pub fn switch_active_model(app: &AppHandle, model_id: &str) -> Result<(), String
     // Atomically claim the loading slot — prevents concurrent model loads
     // from tray double-clicks or overlapping commands. The guard resets the
     // flag on drop (including early returns, errors, and panics).
+    // Kōrero 1.61: a load in progress (the one at start-up, say) is waited for.
+    // "Use" on Speech models used to do nothing while one ran (Legion, 24 Dec).
     let _loading_guard = transcription_manager
-        .try_start_loading()
-        .ok_or_else(|| "Model load already in progress".to_string())?;
+        .start_loading_when_free(SWITCH_WAIT)
+        .ok_or_else(|| {
+            "Another speech model is still loading. Try again in a minute.".to_string()
+        })?;
 
     // Check if model exists and is available
     let model_info = model_manager
@@ -172,7 +179,10 @@ pub async fn set_active_model(
     model_id: String,
 ) -> Result<(), String> {
     crate::commands::require_main_window(&caller)?;
-    switch_active_model(&app_handle, &model_id)
+    // Off the async threads: it can wait for a load in progress, then loads.
+    tauri::async_runtime::spawn_blocking(move || switch_active_model(&app_handle, &model_id))
+        .await
+        .map_err(|e| format!("model switch stopped: {e}"))?
 }
 
 #[tauri::command]
