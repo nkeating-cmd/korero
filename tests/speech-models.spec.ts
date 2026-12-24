@@ -90,3 +90,26 @@ test("Speech models says which model to use, from the models offered", async ({
     modelId: "cohere-transcribe-2-nano-int8",
   });
 });
+
+test("Use says why when it can't switch", async ({ page }) => {
+  await installTauriMock(page, [], {
+    get_available_models: catalogue,
+    get_current_model: "parakeet-tdt-0.6b-v3",
+    set_active_model: {
+      __reject: "Another speech model is still loading. Try again in a minute.",
+    },
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Speech models", exact: true })
+    .click();
+  await page
+    .getByRole("region", { name: "Choosing a model" })
+    .getByRole("button", { name: "Use Cohere Transcribe 2 Nano" })
+    .click();
+  await expect(
+    page.getByText(
+      "Couldn't switch to Cohere Transcribe 2 Nano (Dec 2026). Another speech model is still loading. Try again in a minute.",
+    ),
+  ).toBeVisible();
+});

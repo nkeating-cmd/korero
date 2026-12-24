@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { toast } from "sonner";
 import {
   ChevronDown,
   Globe,
@@ -119,7 +120,17 @@ export const ModelsSettings: React.FC = () => {
   const handleModelSelect = async (modelId: string) => {
     setSwitchingModelId(modelId);
     try {
-      await selectModel(modelId);
+      // Kōrero 1.61: a model still loading is waited for, up to a minute. If
+      // the switch fails, say so: it used to do nothing, silently.
+      if (!(await selectModel(modelId))) {
+        const modelName =
+          models.find((m: ModelInfo) => m.id === modelId)?.name ?? modelId;
+        const error = (useModelStore.getState().error ?? "").replace(
+          /^Failed to switch to model: /,
+          "",
+        );
+        toast.error(t("settings.models.useFailed", { modelName, error }));
+      }
     } finally {
       setSwitchingModelId(null);
     }
