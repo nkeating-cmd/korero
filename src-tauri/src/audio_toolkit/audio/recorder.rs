@@ -93,11 +93,12 @@ fn quiet_gate() -> SmoothedVad {
 }
 
 /// Kōrero 1.61 (B-160-05): the voice detector, which can arrive after the
-/// microphone has opened. Made while the speech model was loading, it took 8 to
-/// 22 s on Legion, and the microphone used to wait for it. So a dictation in the
-/// first half-minute after Kōrero opened began that late and lost its first
-/// words. Now the microphone opens at once, and what it hears is held until the
-/// detector can judge it.
+/// microphone has opened. Just after Kōrero opens it waits for ONNX Runtime's
+/// first set-up, which on Windows lists every device on the computer (since
+/// ONNX Runtime 1.22: microsoft/onnxruntime#32220). That took 13.6 to 18 s on
+/// Legion, and the microphone used to wait too, so a dictation in the first
+/// half-minute began that late and lost its first words. Now the microphone
+/// opens at once, and what it hears is held until the detector can judge it.
 pub struct VadSlot {
     state: Mutex<VadState>,
     settled: Condvar,

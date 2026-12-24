@@ -375,22 +375,17 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // initiate_model_load() is idempotent (no-ops if already loading or loaded),
     // spawns its own thread, reads selected_model from the settings cache, and
     // logs a warning on failure (non-fatal — app falls back to lazy load).
-    // Kōrero 1.61 (B-160-05): the voice detector first. Made while the model was
-    // loading, it took 8 to 22 s on Legion; made first, it takes well under a
-    // second. On its own thread, so start-up doesn't wait for either.
+    // Kōrero 1.61 (B-160-05): the voice detector starts too, on its own thread,
+    // so the first dictation doesn't have to. Both wait for ONNX Runtime's first
+    // set-up, which took 13.6 to 18 s on Legion (see `VadSlot`).
     {
-        let rm = app_handle.state::<Arc<AudioRecordingManager>>().inner().clone();
-        let tm = app_handle.state::<Arc<TranscriptionManager>>().inner().clone();
-        std::thread::spawn(move || {
-            if let Err(e) = rm.preload_vad() {
-                log::warn!("Recorder not made at startup: {e}");
-            }
-            if !rm.wait_for_vad(std::time::Duration::from_secs(2)) {
-                log::warn!("The voice detector is still being made; loading the model anyway.");
-            }
-            tm.initiate_model_load();
-            log::info!("Model pre-warm initiated at startup.");
-        });
+        let rm = app_handle.state::<Arc<AudioRecordingManager>>();
+        if let Err(e) = rm.preload_vad() {
+            log::warn!("Recorder not made at startup: {e}");
+        }
+        let tm = app_handle.state::<Arc<TranscriptionManager>>();
+        tm.initiate_model_load();
+        log::info!("Model pre-warm initiated at startup.");
     }
 
     // Kōrero (v1.9.0, W1): pre-initialize shortcuts on Windows so Ctrl+Space is

@@ -191,9 +191,9 @@ pub enum MicrophoneMode {
 
 /* â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
-/// Kōrero 1.61 (B-160-05): the voice detector. On its own it is made in well
-/// under a second, but while the speech model was loading it took 8 to 22 s on
-/// Legion, so nothing waits for it: see `VadSlot`.
+/// Kōrero 1.61 (B-160-05): the voice detector. It takes about 50 ms, but the
+/// first use of ONNX Runtime in a run waits for its set-up, which took 13.6 to
+/// 18 s on Legion. So nothing waits for it: see `VadSlot`.
 fn make_vad(
     app_handle: &tauri::AppHandle,
 ) -> Result<Box<dyn VoiceActivityDetector>, anyhow::Error> {
@@ -477,11 +477,6 @@ impl AudioRecordingManager {
             error!("Could not start making the voice detector: {e}");
             self.vad.fill(None);
         }
-    }
-
-    /// Waits up to `limit` for the voice detector. False if it is still being made.
-    pub fn wait_for_vad(&self, limit: Duration) -> bool {
-        self.vad.wait(limit)
     }
 
     pub fn start_microphone_stream(&self) -> Result<(), anyhow::Error> {
