@@ -579,6 +579,36 @@ impl MeetingRecorder {
     }
 }
 
+/// Kōrero 1.61 (B-160-06): Quit anyway during a meeting. Stops both sides, so
+/// each WAV is finished and its header counts every sample, then returns.
+/// Nothing is transcribed: the meeting is in the recovery list at the next
+/// start, as before, but now with its last seconds. The caller bounds the wait.
+pub(crate) fn finish_files_for_quit(app: &AppHandle) {
+    let Some(meeting) = app.try_state::<Arc<MeetingRecorder>>() else {
+        return;
+    };
+    let capture = meeting.active.lock().ok().and_then(|mut g| g.take());
+    let Some(capture) = capture else {
+        return;
+    };
+    MEETING_ACTIVE.store(false, Ordering::Relaxed);
+    // The watcher first, so nothing swaps a side while it stops.
+    if let Some((handle, tx)) = capture.watcher {
+        let _ = tx.send(DeviceEvent::Stop);
+        let _ = handle.join();
+    }
+    let sides = capture.sides.lock().ok().and_then(|mut s| s.take());
+    if let Some(sides) = sides {
+        let (you, others) = sides.stop();
+        let secs = |r: &Result<SinkCounts, String>| r.as_ref().ok().map(|c| c.written / 16_000);
+        log::info!(
+            "Quit during a meeting: files finished (you {:?} s, others {:?} s)",
+            secs(&you),
+            others.as_ref().and_then(secs)
+        );
+    }
+}
+
 impl Default for MeetingRecorder {
     fn default() -> Self {
         Self::new()

@@ -375,7 +375,14 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // initiate_model_load() is idempotent (no-ops if already loading or loaded),
     // spawns its own thread, reads selected_model from the settings cache, and
     // logs a warning on failure (non-fatal — app falls back to lazy load).
+    // Kōrero 1.61 (B-160-05): the voice detector starts too, on its own thread,
+    // so the first dictation doesn't have to. Both wait for ONNX Runtime's first
+    // set-up, which took 13.6 to 18 s on Legion (see `VadSlot`).
     {
+        let rm = app_handle.state::<Arc<AudioRecordingManager>>();
+        if let Err(e) = rm.preload_vad() {
+            log::warn!("Recorder not made at startup: {e}");
+        }
         let tm = app_handle.state::<Arc<TranscriptionManager>>();
         tm.initiate_model_load();
         log::info!("Model pre-warm initiated at startup.");
@@ -1152,16 +1159,12 @@ pub fn run(cli_args: CliArgs) {
                 return Ok(());
             }
 
-            // Pre-warm GPU/accelerator enumeration on a background thread.
-            // The first call into transcribe_rs::whisper_cpp::gpu::list_gpu_devices
-            // loads the Metal/Vulkan backend and probes devices, which can take
-            // several seconds. Without this, that cost is paid synchronously the
-            // first time the user opens the Advanced settings page (which calls
-            // the get_available_accelerators command), causing a UI freeze.
-            // Result is cached in a OnceLock inside the transcription manager.
-            std::thread::spawn(|| {
-                let _ = crate::managers::transcription::get_available_accelerators();
-            });
+            // Kōrero 1.61: no longer looks for graphics cards at start-up. Doing so
+            // loads the Vulkan or Metal library and probes every card, for several
+            // seconds, at the same moment as the first dictation and the speech model
+            // load (B-160-05). Only the Whisper graphics card list in settings needs
+            // it, and that command already runs off the window thread and keeps the
+            // answer, so the cost is paid once, there, and only by those who look.
 
             // Hide tray icon if --no-tray was passed
             if cli_args.no_tray {

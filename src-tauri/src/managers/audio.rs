@@ -1,4 +1,7 @@
-﻿use crate::audio_toolkit::{list_input_devices, vad::SmoothedVad, AudioRecorder, SileroVad};
+﻿use crate::audio_toolkit::{
+    audio::VadSlot, list_input_devices, vad::SmoothedVad, AudioRecorder, SileroVad,
+    VoiceActivityDetector,
+};
 use crate::helpers::clamshell;
 use crate::managers::recording_gate::{RecordingGate, RecordingState};
 use crate::settings::{get_settings, AppSettings};
@@ -188,19 +191,33 @@ pub enum MicrophoneMode {
 
 /* â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
+/// Kōrero 1.61 (B-160-05): the voice detector. It takes about 50 ms, but the
+/// first use of ONNX Runtime in a run waits for its set-up, which took 13.6 to
+/// 18 s on Legion. So nothing waits for it: see `VadSlot`.
+fn make_vad(
+    app_handle: &tauri::AppHandle,
+) -> Result<Box<dyn VoiceActivityDetector>, anyhow::Error> {
+    let vad_path = app_handle
+        .path()
+        .resolve(
+            "resources/models/silero_vad_v4.onnx",
+            tauri::path::BaseDirectory::Resource,
+        )
+        .map_err(|e| anyhow::anyhow!("Failed to resolve VAD path: {}", e))?;
+    let silero = SileroVad::new(&vad_path, 0.3)
+        .map_err(|e| anyhow::anyhow!("Failed to create SileroVad: {}", e))?;
+    Ok(Box::new(SmoothedVad::new(Box::new(silero), 15, 15, 2)))
+}
+
 fn create_audio_recorder(
-    vad_path: &str,
+    vad: Arc<VadSlot>,
     app_handle: &tauri::AppHandle,
 ) -> Result<AudioRecorder, anyhow::Error> {
-    let silero = SileroVad::new(vad_path, 0.3)
-        .map_err(|e| anyhow::anyhow!("Failed to create SileroVad: {}", e))?;
-    let smoothed_vad = SmoothedVad::new(Box::new(silero), 15, 15, 2);
-
     // Recorder with VAD plus a spectrum-level callback that forwards updates to
     // the frontend.
     let recorder = AudioRecorder::new()
         .map_err(|e| anyhow::anyhow!("Failed to create AudioRecorder: {}", e))?
-        .with_vad(Box::new(smoothed_vad))
+        .with_vad_slot(vad)
         .with_level_callback({
             let app_handle = app_handle.clone();
             move |levels| {
@@ -230,6 +247,9 @@ pub struct AudioRecordingManager {
     app_handle: tauri::AppHandle,
 
     recorder: Arc<Mutex<Option<AudioRecorder>>>,
+    /// Kōrero 1.61: the recorder's voice detector, made once on its own thread.
+    vad: Arc<VadSlot>,
+    vad_started: Arc<AtomicBool>,
     is_open: Arc<Mutex<bool>>,
     is_recording: Arc<Mutex<bool>>,
     did_mute: Arc<Mutex<bool>>,
@@ -275,6 +295,8 @@ impl AudioRecordingManager {
             app_handle: app.clone(),
 
             recorder: Arc::new(Mutex::new(None)),
+            vad: VadSlot::loading(),
+            vad_started: Arc::new(AtomicBool::new(false)),
             is_open: Arc::new(Mutex::new(false)),
             is_recording: Arc::new(Mutex::new(false)),
             did_mute: Arc::new(Mutex::new(false)),
@@ -404,26 +426,57 @@ impl AudioRecordingManager {
         }
     }
 
+    /// Makes the recorder, which is quick, and starts making its voice detector,
+    /// which can be slow. Kōrero 1.61 (B-160-05): nothing waits for the detector.
     pub fn preload_vad(&self) -> Result<(), anyhow::Error> {
+        self.load_vad();
         let mut recorder_opt = self.recorder.lock().unwrap();
         if recorder_opt.is_none() {
-            let vad_path = self
-                .app_handle
-                .path()
-                .resolve(
-                    "resources/models/silero_vad_v4.onnx",
-                    tauri::path::BaseDirectory::Resource,
-                )
-                .map_err(|e| anyhow::anyhow!("Failed to resolve VAD path: {}", e))?;
-            let vad_path_str = vad_path.to_str().ok_or_else(|| {
-                anyhow::anyhow!("VAD model path is not valid UTF-8: {:?}", vad_path)
-            })?;
             *recorder_opt = Some(create_audio_recorder(
-                vad_path_str,
+                Arc::clone(&self.vad),
                 &self.app_handle,
             )?);
         }
         Ok(())
+    }
+
+    /// Starts making the voice detector, once, on its own thread.
+    fn load_vad(&self) {
+        if self.vad_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let slot = Arc::clone(&self.vad);
+        let app = self.app_handle.clone();
+        let spawned = std::thread::Builder::new()
+            .name("korero-vad".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let made =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_vad(&app)));
+                match made {
+                    Ok(Ok(vad)) => {
+                        info!(
+                            "Voice detector ready in {} ms",
+                            started.elapsed().as_millis()
+                        );
+                        slot.fill(Some(vad));
+                    }
+                    Ok(Err(e)) => {
+                        error!("No voice detector, so dictations keep everything heard: {e}");
+                        slot.fill(None);
+                    }
+                    Err(_) => {
+                        error!(
+                            "Making the voice detector failed; dictations keep everything heard"
+                        );
+                        slot.fill(None);
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            error!("Could not start making the voice detector: {e}");
+            self.vad.fill(None);
+        }
     }
 
     pub fn start_microphone_stream(&self) -> Result<(), anyhow::Error> {
@@ -455,8 +508,12 @@ impl AudioRecordingManager {
             }
         }
 
-        // Ensure VAD is loaded if it wasn't for whatever reason
+        let devices_ms = start_time.elapsed().as_millis();
+
+        // The recorder, if it isn't made yet. Its voice detector may still be on
+        // the way: the microphone opens without it (Kōrero 1.61, B-160-05).
         self.preload_vad()?;
+        let recorder_ms = start_time.elapsed().as_millis() - devices_ms;
 
         let mut recorder_opt = self.recorder.lock().unwrap();
         if let Some(rec) = recorder_opt.as_mut() {
@@ -470,9 +527,11 @@ impl AudioRecordingManager {
         // host audio device is producing samples yet; the first input callback
         // fires asynchronously one buffer period later (hardware dependent,
         // typically ~10â€“200ms on macOS, longer on Bluetooth/USB).
+        // Kōrero 1.61: in parts, so a slow start shows where the time went.
+        let total_ms = start_time.elapsed().as_millis();
         info!(
-            "Microphone stream initialized in {:?}",
-            start_time.elapsed()
+            "Microphone stream initialized in {total_ms} ms (devices {devices_ms} ms, recorder {recorder_ms} ms, opening {} ms)",
+            total_ms - devices_ms - recorder_ms
         );
         Ok(())
     }

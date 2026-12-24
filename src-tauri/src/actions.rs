@@ -28,6 +28,24 @@ struct RecordingErrorEvent {
     detail: Option<String>,
 }
 
+/// Kōrero 1.61 (B-160-05): a start slower than this is logged as a warning.
+const SLOW_START_MS: u128 = 1000;
+
+/// Kōrero 1.61 (B-160-05): how long a dictation took to start, and where the time went,
+/// so a late first dictation after opening can be traced from the log.
+fn start_phases_line(total_ms: u128, mic_ms: u128, tray_ms: u128) -> String {
+    format!("Dictation started in {total_ms} ms (microphone {mic_ms} ms, tray {tray_ms} ms)")
+}
+
+fn log_start_phases(total_ms: u128, mic_ms: u128, tray_ms: u128) {
+    let line = start_phases_line(total_ms, mic_ms, tray_ms);
+    if total_ms >= SLOW_START_MS {
+        log::warn!("{line}");
+    } else {
+        log::info!("{line}");
+    }
+}
+
 /// Kōrero 1.59 (F10): what the pill says when a dictation gave no text. It only
 /// points to History when there is an entry there to retry.
 fn failed_notice(in_history: bool) -> &'static str {
@@ -755,7 +773,11 @@ impl ShortcutAction for TranscribeAction {
         });
 
         let binding_id = binding_id.to_string();
-        change_tray_icon(app, TrayIconState::Recording);
+        // Kōrero 1.61: the pill first, then the microphone, then the tray. Changing
+        // the tray icon and menu waits on the window thread, which can be busy just
+        // after Kōrero opens; showing the pill doesn't. (The late first dictation,
+        // B-160-05, was the voice detector, not the tray: see `VadSlot`.) The pill
+        // says "Starting…" until the first sound arrives.
         show_recording_overlay(app);
 
         // Get the microphone mode to determine audio feedback timing
@@ -764,6 +786,7 @@ impl ShortcutAction for TranscribeAction {
         debug!("Microphone mode - always_on: {}", is_always_on);
 
         let mut recording_error: Option<String> = None;
+        let mic_started_at = Instant::now();
         if is_always_on {
             // Always-on mode: start, play audio feedback, then apply mute after sound finishes
             debug!("Always-on mode: Starting recording, then audio feedback");
@@ -812,7 +835,16 @@ impl ShortcutAction for TranscribeAction {
             }
         }
 
+        let mic_ms = mic_started_at.elapsed().as_millis();
+
         if recording_error.is_none() {
+            let tray_started_at = Instant::now();
+            change_tray_icon(app, TrayIconState::Recording);
+            log_start_phases(
+                start_time.elapsed().as_millis(),
+                mic_ms,
+                tray_started_at.elapsed().as_millis(),
+            );
             // Dynamically register the cancel shortcut in a separate task to avoid deadlock
             shortcut::register_cancel_shortcut(app);
             // Kōrero 1.60: the chosen microphone isn't there, so say which one is in use.
@@ -1236,6 +1268,15 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
 #[cfg(test)]
 mod notice_tests {
     use super::*;
+
+    /// Kōrero 1.61: the timed starts on Legion search the log for this line.
+    #[test]
+    fn a_start_says_where_its_time_went() {
+        assert_eq!(
+            start_phases_line(5200, 40, 5100),
+            "Dictation started in 5200 ms (microphone 40 ms, tray 5100 ms)"
+        );
+    }
 
     #[test]
     fn a_failed_dictation_points_to_history_only_when_it_is_there() {

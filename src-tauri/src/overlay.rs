@@ -497,11 +497,8 @@ pub fn hide_recording_overlay(app_handle: &AppHandle) {
 }
 
 pub fn emit_levels(app_handle: &AppHandle, levels: &Vec<f32>) {
-    // emit levels to main app
-    let _ = app_handle.emit("mic-level", levels);
-
-    // also emit to the recording overlay if it's open
-    if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
-        let _ = overlay_window.emit("mic-level", levels);
-    }
+    // Kōrero 1.61: only the pill shows the sound meter, so send it there alone.
+    // Before 1.61 this sent every level twice to every window (`emit` on a
+    // window still goes to all of them), about 90 levels a second at 48 kHz.
+    let _ = app_handle.emit_to("recording_overlay", "mic-level", levels);
 }

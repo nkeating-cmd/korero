@@ -2,7 +2,7 @@ use std::{
     io::Error,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
     time::Duration,
 };
@@ -15,9 +15,23 @@ use cpal::{
 use crate::audio_toolkit::{
     audio::{AudioVisualiser, FrameResampler},
     constants,
-    vad::{self, VadFrame},
+    vad::{SmoothedVad, VadFrame},
     VoiceActivityDetector,
 };
+
+/// Kōrero 1.61: the pill is sent at most this many sound levels a second.
+const LEVELS_PER_SECOND: u64 = 30;
+/// Kōrero 1.61: a first sound later than this after Start is logged.
+const SLOW_FIRST_SOUND: Duration = Duration::from_millis(300);
+
+/// Kōrero 1.61: whether to work out and send a sound level now. Only while
+/// recording, and no more often than `LEVELS_PER_SECOND`.
+fn level_due(recording: bool, last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    recording
+        && last.is_none_or(|t| {
+            now.saturating_duration_since(t) >= Duration::from_millis(1000 / LEVELS_PER_SECOND)
+        })
+}
 
 enum Cmd {
     Start,
@@ -36,7 +50,7 @@ pub struct AudioRecorder {
     device: Option<Device>,
     cmd_tx: Option<mpsc::Sender<Cmd>>,
     worker_handle: Option<std::thread::JoinHandle<()>>,
-    vad: Option<Arc<Mutex<Box<dyn vad::VoiceActivityDetector>>>>,
+    vad: Option<Arc<VadSlot>>,
     level_cb: Option<Arc<dyn Fn(Vec<f32>) + Send + Sync + 'static>>,
     lost_cb: Option<LostCallback>,
     /// Set by the worker when the open device stopped for good (unplugged).
@@ -46,6 +60,200 @@ pub struct AudioRecorder {
 /// Called once, on the worker thread, when the microphone goes away while it
 /// is recording. It must not call back into the recorder.
 type LostCallback = Arc<dyn Fn() + Send + Sync + 'static>;
+
+/// Kōrero 1.61: how long Stop waits for a voice detector that is still being
+/// made. After that, everything heard is kept.
+const VAD_LATE_LIMIT: Duration = Duration::from_secs(5);
+
+/// Kōrero 1.61: without the voice detector, a 30 ms frame quieter than this
+/// counts as silence. Low, so quiet speech is kept: far-field speech in a room
+/// has median frames of 0.0024 to 0.0029 (meetings, 1.45 B3), and a dictation's
+/// loudest frames are well above that.
+const QUIET_RMS: f32 = 0.003;
+
+/// Hears speech in any frame louder than `QUIET_RMS`. Used, smoothed as the
+/// voice detector is, only when that detector is late or can't be made, so a
+/// silent dictation isn't handed to the speech model as if someone spoke.
+struct LoudEnough;
+
+impl VoiceActivityDetector for LoudEnough {
+    fn push_frame<'a>(&'a mut self, frame: &'a [f32]) -> anyhow::Result<VadFrame<'a>> {
+        let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len().max(1) as f32;
+        Ok(if power.sqrt() >= QUIET_RMS {
+            VadFrame::Speech(frame)
+        } else {
+            VadFrame::Noise
+        })
+    }
+}
+
+fn quiet_gate() -> SmoothedVad {
+    // The same prefill, hangover and onset as the dictation's voice detector.
+    SmoothedVad::new(Box::new(LoudEnough), 15, 15, 2)
+}
+
+/// Kōrero 1.61 (B-160-05): the voice detector, which can arrive after the
+/// microphone has opened. Just after Kōrero opens it waits for ONNX Runtime's
+/// first set-up, which on Windows lists every device on the computer (since
+/// ONNX Runtime 1.22: microsoft/onnxruntime#32220). That took 13.6 to 18 s on
+/// Legion, and the microphone used to wait too, so a dictation in the first
+/// half-minute began that late and lost its first words. Now the microphone
+/// opens at once, and what it hears is held until the detector can judge it.
+pub struct VadSlot {
+    state: Mutex<VadState>,
+    settled: Condvar,
+}
+
+enum VadState {
+    /// Still being made.
+    Loading,
+    Ready(Box<dyn VoiceActivityDetector>),
+    /// It could not be made, so everything heard is kept.
+    Unavailable,
+}
+
+impl VadSlot {
+    /// A detector still being made: `fill` the slot once it is.
+    pub fn loading() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(VadState::Loading),
+            settled: Condvar::new(),
+        })
+    }
+
+    pub fn ready(vad: Box<dyn VoiceActivityDetector>) -> Arc<Self> {
+        let slot = Self::loading();
+        slot.fill(Some(vad));
+        slot
+    }
+
+    /// The detector is made, or `None`: it could not be. Only the first fill counts.
+    pub fn fill(&self, vad: Option<Box<dyn VoiceActivityDetector>>) {
+        let mut state = self.lock();
+        if matches!(*state, VadState::Loading) {
+            *state = match vad {
+                Some(v) => VadState::Ready(v),
+                None => VadState::Unavailable,
+            };
+        }
+        drop(state);
+        self.settled.notify_all();
+    }
+
+    /// Waits up to `limit` for the detector to be made, or given up on.
+    /// False if it is still being made.
+    pub fn wait(&self, limit: Duration) -> bool {
+        let state = self.lock();
+        let (state, _) = self
+            .settled
+            .wait_timeout_while(state, limit, |s| matches!(s, VadState::Loading))
+            .unwrap_or_else(PoisonError::into_inner);
+        !matches!(*state, VadState::Loading)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, VadState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Kōrero 1.61: what a recording keeps of each 30 ms frame. With a voice
+/// detector, the speech; while it is still being made, every frame, held for it;
+/// without one, everything louder than silence.
+struct Keeper {
+    vad: Option<Arc<VadSlot>>,
+    held: Vec<Vec<f32>>,
+    quiet: SmoothedVad,
+}
+
+impl Keeper {
+    fn new(vad: Option<Arc<VadSlot>>) -> Self {
+        Self {
+            vad,
+            held: Vec::new(),
+            quiet: quiet_gate(),
+        }
+    }
+
+    fn frame(&mut self, samples: &[f32], out: &mut Vec<f32>) {
+        let Some(slot) = &self.vad else {
+            out.extend_from_slice(samples);
+            return;
+        };
+        let mut state = slot.lock();
+        match &mut *state {
+            VadState::Loading => self.held.push(samples.to_vec()),
+            VadState::Ready(det) => {
+                if !self.held.is_empty() {
+                    log::info!(
+                        "The voice detector arrived {} ms into the dictation; what was heard before it is kept",
+                        held_ms(&self.held)
+                    );
+                }
+                for f in self.held.drain(..) {
+                    keep(det.as_mut(), &f, out);
+                }
+                keep(det.as_mut(), samples, out);
+            }
+            VadState::Unavailable => {
+                for f in self.held.drain(..) {
+                    keep(&mut self.quiet, &f, out);
+                }
+                keep(&mut self.quiet, samples, out);
+            }
+        }
+    }
+
+    /// At Stop: what is still held goes through the detector if it arrives
+    /// within `limit`. If it doesn't, everything louder than silence is kept.
+    fn settle(&mut self, out: &mut Vec<f32>, limit: Duration) {
+        let Some(slot) = &self.vad else { return };
+        if self.held.is_empty() {
+            return;
+        }
+        if !slot.wait(limit) {
+            log::warn!(
+                "The voice detector was not ready {} ms after the dictation stopped; keeping what was louder than silence in the {} ms heard",
+                limit.as_millis(),
+                held_ms(&self.held)
+            );
+        }
+        let mut state = slot.lock();
+        match &mut *state {
+            VadState::Ready(det) => {
+                for f in self.held.drain(..) {
+                    keep(det.as_mut(), &f, out);
+                }
+            }
+            VadState::Loading | VadState::Unavailable => {
+                for f in self.held.drain(..) {
+                    keep(&mut self.quiet, &f, out);
+                }
+            }
+        }
+    }
+
+    /// A new recording: nothing held, and the detector starts afresh.
+    fn reset(&mut self) {
+        self.held.clear();
+        self.quiet.reset();
+        if let Some(slot) = &self.vad {
+            if let VadState::Ready(det) = &mut *slot.lock() {
+                det.reset();
+            }
+        }
+    }
+}
+
+fn keep(det: &mut dyn VoiceActivityDetector, samples: &[f32], out: &mut Vec<f32>) {
+    match det.push_frame(samples).unwrap_or(VadFrame::Speech(samples)) {
+        VadFrame::Speech(buf) => out.extend_from_slice(buf),
+        VadFrame::Noise => {}
+    }
+}
+
+fn held_ms(held: &[Vec<f32>]) -> usize {
+    held.iter().map(Vec::len).sum::<usize>() * 1000 / constants::WHISPER_SAMPLE_RATE as usize
+}
 
 impl AudioRecorder {
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
@@ -61,7 +269,13 @@ impl AudioRecorder {
     }
 
     pub fn with_vad(mut self, vad: Box<dyn VoiceActivityDetector>) -> Self {
-        self.vad = Some(Arc::new(Mutex::new(vad)));
+        self.vad = Some(VadSlot::ready(vad));
+        self
+    }
+
+    /// Kōrero 1.61: a voice detector that may arrive after the microphone opens.
+    pub fn with_vad_slot(mut self, vad: Arc<VadSlot>) -> Self {
+        self.vad = Some(vad);
         self
     }
 
@@ -441,7 +655,7 @@ const STALL_POLL: Duration = Duration::from_millis(250);
 #[allow(clippy::too_many_arguments)]
 fn run_consumer(
     in_sample_rate: u32,
-    vad: Option<Arc<Mutex<Box<dyn vad::VoiceActivityDetector>>>>,
+    vad: Option<Arc<VadSlot>>,
     sample_rx: mpsc::Receiver<AudioChunk>,
     cmd_rx: mpsc::Receiver<Cmd>,
     level_cb: Option<Arc<dyn Fn(Vec<f32>) + Send + Sync + 'static>>,
@@ -456,7 +670,12 @@ fn run_consumer(
     );
 
     let mut processed_samples = Vec::<f32>::new();
+    let mut keeper = Keeper::new(vad);
     let mut recording = false;
+    // Kōrero 1.61: when this dictation started, until its first sound arrives.
+    let mut started_at: Option<std::time::Instant> = None;
+    // Kōrero 1.61: when the pill was last sent a sound level.
+    let mut last_level: Option<std::time::Instant> = None;
 
     // korero-denoise-init: optional RNNoise denoiser, 48 kHz capture only.
     let mut denoiser = if in_sample_rate == crate::denoise::REQUIRED_SAMPLE_RATE {
@@ -476,24 +695,9 @@ fn run_consumer(
         4000.0, // vocal_max_hz
     );
 
-    fn handle_frame(
-        samples: &[f32],
-        recording: bool,
-        vad: &Option<Arc<Mutex<Box<dyn vad::VoiceActivityDetector>>>>,
-        out_buf: &mut Vec<f32>,
-    ) {
-        if !recording {
-            return;
-        }
-
-        if let Some(vad_arc) = vad {
-            let mut det = vad_arc.lock().unwrap();
-            match det.push_frame(samples).unwrap_or(VadFrame::Speech(samples)) {
-                VadFrame::Speech(buf) => out_buf.extend_from_slice(buf),
-                VadFrame::Noise => {}
-            }
-        } else {
-            out_buf.extend_from_slice(samples);
+    fn handle_frame(samples: &[f32], recording: bool, keeper: &mut Keeper, out_buf: &mut Vec<f32>) {
+        if recording {
+            keeper.frame(samples, out_buf);
         }
     }
 
@@ -522,10 +726,27 @@ fn run_consumer(
         };
 
         if let Some(raw) = raw {
+            if recording {
+                if let Some(at) = started_at.take() {
+                    let waited = at.elapsed();
+                    if waited >= SLOW_FIRST_SOUND {
+                        log::info!(
+                            "First sound from the microphone {} ms after the dictation started",
+                            waited.as_millis()
+                        );
+                    }
+                }
+            }
             // ---------- spectrum processing ---------------------------------- //
-            if let Some(buckets) = visualizer.feed(&raw) {
-                if let Some(cb) = &level_cb {
-                    cb(buckets);
+            // Kōrero 1.61: only the pill shows these, and only while recording. They
+            // used to be worked out for every buffer (50 to 100 a second) whenever the
+            // microphone was open, including the 30 s it stays open after a dictation.
+            if level_due(recording, last_level, std::time::Instant::now()) {
+                if let Some(buckets) = visualizer.feed(&raw) {
+                    last_level = Some(std::time::Instant::now());
+                    if let Some(cb) = &level_cb {
+                        cb(buckets);
+                    }
                 }
             }
 
@@ -538,7 +759,7 @@ fn run_consumer(
                 _ => raw,
             };
             frame_resampler.push(&raw, &mut |frame: &[f32]| {
-                handle_frame(frame, recording, &vad, &mut processed_samples)
+                handle_frame(frame, recording, &mut keeper, &mut processed_samples)
             });
         }
 
@@ -560,10 +781,10 @@ fn run_consumer(
                     stop_flag.store(false, Ordering::Relaxed);
                     processed_samples.clear();
                     recording = true;
+                    started_at = Some(std::time::Instant::now());
+                    last_level = None;
                     visualizer.reset();
-                    if let Some(v) = &vad {
-                        v.lock().unwrap().reset();
-                    }
+                    keeper.reset();
                     // Started just as the device went away: say so at once.
                     if lost.load(Ordering::SeqCst) {
                         if let Some(cb) = &lost_cb {
@@ -573,6 +794,7 @@ fn run_consumer(
                 }
                 Cmd::Stop(reply_tx) => {
                     recording = false;
+                    started_at = None;
                     stop_flag.store(true, Ordering::Relaxed);
 
                     // Drain all remaining audio until the producer confirms end-of-stream.
@@ -588,7 +810,7 @@ fn run_consumer(
                                     _ => remaining,
                                 };
                                 frame_resampler.push(&remaining, &mut |frame: &[f32]| {
-                                    handle_frame(frame, true, &vad, &mut processed_samples)
+                                    handle_frame(frame, true, &mut keeper, &mut processed_samples)
                                 });
                             }
                             Ok(AudioChunk::EndOfStream) => break,
@@ -607,14 +829,15 @@ fn run_consumer(
                             let tail = d.flush();
                             if !tail.is_empty() {
                                 frame_resampler.push(&tail, &mut |frame: &[f32]| {
-                                    handle_frame(frame, true, &vad, &mut processed_samples)
+                                    handle_frame(frame, true, &mut keeper, &mut processed_samples)
                                 });
                             }
                         }
                     }
                     frame_resampler.finish(&mut |frame: &[f32]| {
-                        handle_frame(frame, true, &vad, &mut processed_samples)
+                        handle_frame(frame, true, &mut keeper, &mut processed_samples)
                     });
+                    keeper.settle(&mut processed_samples, VAD_LATE_LIMIT);
 
                     let _ = reply_tx.send(std::mem::take(&mut processed_samples));
 
@@ -744,5 +967,225 @@ mod lost_microphone_tests {
         drop(r.audio);
         drop(r.cmd);
         r.worker.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn levels_go_to_the_pill_only_while_recording_and_at_most_thirty_a_second() {
+        let t0 = Instant::now();
+        assert!(
+            !level_due(false, None, t0),
+            "not recording: nothing to show"
+        );
+        assert!(level_due(true, None, t0), "the first one goes at once");
+        assert!(!level_due(true, Some(t0), t0 + Duration::from_millis(10)));
+        assert!(!level_due(true, Some(t0), t0 + Duration::from_millis(32)));
+        assert!(level_due(true, Some(t0), t0 + Duration::from_millis(34)));
+        assert!(!level_due(false, Some(t0), t0 + Duration::from_secs(1)));
+    }
+}
+
+/// Kōrero 1.61 (B-160-05): the microphone no longer waits for the voice detector.
+#[cfg(test)]
+mod late_detector_tests {
+    use super::*;
+
+    const FRAME: usize = 480; // 30 ms at 16 kHz
+    const SPEECH: f32 = 0.25;
+
+    /// Hears speech in any frame with a loud sample.
+    struct Loud;
+    impl VoiceActivityDetector for Loud {
+        fn push_frame<'a>(&'a mut self, frame: &'a [f32]) -> anyhow::Result<VadFrame<'a>> {
+            Ok(if frame.iter().any(|s| s.abs() > 0.1) {
+                VadFrame::Speech(frame)
+            } else {
+                VadFrame::Noise
+            })
+        }
+    }
+
+    fn frames(n: usize, value: f32) -> Vec<Vec<f32>> {
+        vec![vec![value; FRAME]; n]
+    }
+
+    /// A second of silence, then a second of speech.
+    fn hush_then_speech() -> Vec<Vec<f32>> {
+        let mut f = frames(33, 0.0);
+        f.extend(frames(33, SPEECH));
+        f
+    }
+
+    #[test]
+    fn what_is_heard_before_the_detector_arrives_is_judged_by_it_then() {
+        let slot = VadSlot::loading();
+        let mut k = Keeper::new(Some(slot.clone()));
+        let mut out = Vec::new();
+        for f in hush_then_speech() {
+            k.frame(&f, &mut out);
+        }
+        assert!(out.is_empty(), "held, not thrown away or let through");
+        slot.fill(Some(Box::new(Loud)));
+        k.frame(&[SPEECH; FRAME], &mut out);
+        assert_eq!(
+            out.len(),
+            34 * FRAME,
+            "the speech, held and new; not the silence"
+        );
+        assert!(out.iter().all(|s| *s == SPEECH));
+        assert!(k.held.is_empty());
+    }
+
+    #[test]
+    fn a_detector_that_arrives_after_stop_still_judges_the_dictation() {
+        let slot = VadSlot::loading();
+        let mut k = Keeper::new(Some(slot.clone()));
+        let mut out = Vec::new();
+        for f in hush_then_speech() {
+            k.frame(&f, &mut out);
+        }
+        let late = slot.clone();
+        let filler = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            late.fill(Some(Box::new(Loud)));
+        });
+        let t = std::time::Instant::now();
+        k.settle(&mut out, Duration::from_secs(5));
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "it went on once the detector came"
+        );
+        assert_eq!(out.len(), 33 * FRAME);
+        filler.join().unwrap();
+    }
+
+    /// All the speech, and no more than the 450 ms lead-in of silence before it.
+    fn assert_speech_kept(out: &[f32]) {
+        let speech = out.iter().filter(|s| **s == SPEECH).count();
+        assert_eq!(speech, 33 * FRAME, "every frame of speech");
+        assert!(
+            out.len() - speech <= 15 * FRAME,
+            "silence: {}",
+            out.len() - speech
+        );
+    }
+
+    #[test]
+    fn without_the_detector_speech_is_kept_and_silence_is_not() {
+        // Still being made when Stop has waited long enough.
+        let mut k = Keeper::new(Some(VadSlot::loading()));
+        let mut out = Vec::new();
+        for f in hush_then_speech() {
+            k.frame(&f, &mut out);
+        }
+        k.settle(&mut out, Duration::from_millis(50));
+        assert_speech_kept(&out);
+
+        // Could not be made: judged as it is heard. Before 1.61 the dictation failed.
+        let slot = VadSlot::loading();
+        slot.fill(None);
+        let mut k = Keeper::new(Some(slot));
+        let mut out = Vec::new();
+        for f in hush_then_speech() {
+            k.frame(&f, &mut out);
+        }
+        assert_speech_kept(&out);
+    }
+
+    /// Legion, 24 Dec: three of six silent dictations soon after opening left an
+    /// empty History entry, because all they heard went to the speech model.
+    #[test]
+    fn a_silent_dictation_without_the_detector_keeps_nothing() {
+        let mut k = Keeper::new(Some(VadSlot::loading()));
+        let mut out = Vec::new();
+        // A quiet room: a little noise, and a click of one frame.
+        for (i, f) in frames(100, 0.001).into_iter().enumerate() {
+            let f = if i == 50 { vec![0.2; FRAME] } else { f };
+            k.frame(&f, &mut out);
+        }
+        k.settle(&mut out, Duration::from_millis(10));
+        assert!(out.is_empty(), "kept {} samples", out.len());
+    }
+
+    #[test]
+    fn quiet_speech_is_still_speech() {
+        let slot = VadSlot::loading();
+        slot.fill(None);
+        let mut k = Keeper::new(Some(slot));
+        let mut out = Vec::new();
+        for f in frames(10, 0.004) {
+            k.frame(&f, &mut out);
+        }
+        assert_eq!(out.len(), 10 * FRAME);
+    }
+
+    #[test]
+    fn a_new_dictation_starts_with_nothing_held() {
+        let mut k = Keeper::new(Some(VadSlot::loading()));
+        let mut out = Vec::new();
+        k.frame(&[SPEECH; FRAME], &mut out);
+        k.reset();
+        k.settle(&mut out, Duration::from_millis(10));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn only_the_first_fill_counts_and_waiting_says_whether_it_came() {
+        let slot = VadSlot::loading();
+        assert!(!slot.wait(Duration::from_millis(10)));
+        slot.fill(None);
+        slot.fill(Some(Box::new(Loud)));
+        assert!(slot.wait(Duration::ZERO));
+        assert!(matches!(*slot.lock(), VadState::Unavailable));
+    }
+
+    /// The whole recorder: Stop returns the speech the late detector found.
+    #[test]
+    fn stop_hands_back_what_the_late_detector_judged() {
+        let (audio, audio_rx) = mpsc::channel();
+        let (cmd, cmd_rx) = mpsc::channel();
+        let slot = VadSlot::loading();
+        let for_worker = slot.clone();
+        let worker = std::thread::spawn(move || {
+            let stop = Arc::new(AtomicBool::new(false));
+            let lost = Arc::new(AtomicBool::new(false));
+            run_consumer(
+                16_000,
+                Some(for_worker),
+                audio_rx,
+                cmd_rx,
+                None,
+                stop,
+                None,
+                lost,
+            );
+        });
+        cmd.send(Cmd::Start).unwrap();
+        audio.send(AudioChunk::Samples(vec![0.0; FRAME])).unwrap(); // Start is read by now
+        audio.send(AudioChunk::Samples(vec![0.0; 16_000])).unwrap();
+        audio
+            .send(AudioChunk::Samples(vec![SPEECH; 16_000]))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let late = slot.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            late.fill(Some(Box::new(Loud)));
+        });
+        let (tx, rx) = mpsc::channel();
+        cmd.send(Cmd::Stop(tx)).unwrap();
+        // The resampler's last frame is padded with silence when it is sent.
+        let got = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("Stop is answered");
+        assert!(got.len().abs_diff(16_000) <= FRAME, "got {}", got.len());
+        assert!(got.iter().filter(|s| **s == SPEECH).count() >= 16_000 - FRAME);
+        cmd.send(Cmd::Shutdown).unwrap();
+        worker.join().unwrap();
     }
 }

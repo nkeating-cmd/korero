@@ -68,6 +68,57 @@ impl Drop for LoadingGuard {
     }
 }
 
+/// Kōrero 1.61: claims the loading slot, waiting up to `limit` for a load in
+/// progress to end first. None if it is still loading by then.
+fn claim_loading(
+    is_loading: &Arc<Mutex<bool>>,
+    loading_condvar: &Arc<Condvar>,
+    limit: Duration,
+) -> Option<LoadingGuard> {
+    let flag = is_loading
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut flag, _) = loading_condvar
+        .wait_timeout_while(flag, limit, |busy| *busy)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *flag {
+        return None;
+    }
+    *flag = true;
+    Some(LoadingGuard {
+        is_loading: Arc::clone(is_loading),
+        loading_condvar: Arc::clone(loading_condvar),
+    })
+}
+
+#[cfg(test)]
+mod claim_loading_tests {
+    use super::*;
+
+    #[test]
+    fn a_claim_waits_for_the_load_in_progress_then_takes_the_slot() {
+        let (flag, cv) = (Arc::new(Mutex::new(false)), Arc::new(Condvar::new()));
+        let first = claim_loading(&flag, &cv, Duration::ZERO).expect("the slot was free");
+        assert!(claim_loading(&flag, &cv, Duration::ZERO).is_none(), "taken");
+        assert!(
+            claim_loading(&flag, &cv, Duration::from_millis(20)).is_none(),
+            "still taken"
+        );
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(first);
+        });
+        let t = std::time::Instant::now();
+        let second = claim_loading(&flag, &cv, Duration::from_secs(10));
+        assert!(second.is_some(), "it went on once the first load ended");
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(*flag.lock().unwrap());
+        drop(second);
+        assert!(!*flag.lock().unwrap());
+        ends.join().unwrap();
+    }
+}
+
 /// Kōrero (v1.40.0, M1d): what the engine said versus what the user gets.
 /// `raw` is the engine text before `collapse_repeats`; `text` is the final
 /// output of the same post-engine chain dictation uses.
@@ -223,15 +274,13 @@ impl TranscriptionManager {
     /// clear the flag and wake waiters. Returns `None` if a load is already in
     /// progress.
     pub fn try_start_loading(&self) -> Option<LoadingGuard> {
-        let mut is_loading = self.is_loading.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *is_loading {
-            return None;
-        }
-        *is_loading = true;
-        Some(LoadingGuard {
-            is_loading: self.is_loading.clone(),
-            loading_condvar: self.loading_condvar.clone(),
-        })
+        claim_loading(&self.is_loading, &self.loading_condvar, Duration::ZERO)
+    }
+
+    /// Kōrero 1.61: as `try_start_loading`, but first waits up to `limit` for a
+    /// load in progress, such as the one at start-up, to end.
+    pub fn start_loading_when_free(&self, limit: Duration) -> Option<LoadingGuard> {
+        claim_loading(&self.is_loading, &self.loading_condvar, limit)
     }
 
     pub fn unload_model(&self) -> Result<()> {

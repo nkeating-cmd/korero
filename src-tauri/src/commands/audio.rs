@@ -182,9 +182,19 @@ pub fn get_microphone_mode(app: AppHandle) -> Result<bool, String> {
     Ok(settings.always_on_microphone)
 }
 
+/// Kōrero 1.61: the device lists are read off the window thread. Asking Windows for
+/// its audio devices can take seconds while they are busy (just after start-up, or
+/// as a headset connects), and a command that is not `async` runs on the window
+/// thread, where it held up the tray, the pill and with them the first dictation.
 #[tauri::command]
 #[specta::specta]
-pub fn get_available_microphones() -> Result<Vec<AudioDevice>, String> {
+pub async fn get_available_microphones() -> Result<Vec<AudioDevice>, String> {
+    tauri::async_runtime::spawn_blocking(microphones_now)
+        .await
+        .map_err(|e| format!("Failed to list audio devices: {}", e))?
+}
+
+fn microphones_now() -> Result<Vec<AudioDevice>, String> {
     let devices =
         list_input_devices().map_err(|e| format!("Failed to list audio devices: {}", e))?;
 
@@ -239,9 +249,16 @@ pub fn get_selected_microphone(app: AppHandle) -> Result<String, String> {
         .unwrap_or_else(|| "default".to_string()))
 }
 
+/// Kōrero 1.61: read off the window thread, as `get_available_microphones`.
 #[tauri::command]
 #[specta::specta]
-pub fn get_available_output_devices() -> Result<Vec<AudioDevice>, String> {
+pub async fn get_available_output_devices() -> Result<Vec<AudioDevice>, String> {
+    tauri::async_runtime::spawn_blocking(output_devices_now)
+        .await
+        .map_err(|e| format!("Failed to list output devices: {}", e))?
+}
+
+fn output_devices_now() -> Result<Vec<AudioDevice>, String> {
     let devices =
         list_output_devices().map_err(|e| format!("Failed to list output devices: {}", e))?;
 
