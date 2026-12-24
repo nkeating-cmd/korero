@@ -8,7 +8,7 @@ Quicker to start, lighter to run, and easier to read.
 
 **Dictation**
 
-- The microphone no longer waits for the voice detector. Making the detector can take seconds while the speech model loads, so a dictation started soon after Kōrero opened could begin listening late. Now the microphone opens at once, and the detector checks what it heard when it is ready.
+- The microphone no longer waits for the voice detector. Just after Kōrero opens, the detector waits for the speech engine's first set-up, which can take 15 seconds or more on Windows, so a dictation started then could begin listening late. Now the microphone opens at once, and the detector checks what it heard when it is ready. On Legion, listening began 0.1 s after the key instead of 11 s.
 - A silent dictation made before the detector is ready no longer leaves an empty History entry. Until it arrives, quiet counts as silence and anything louder is kept.
 - The pill says _Starting…_ until the microphone's first sound arrives. Hands-free shows a live sound level beside "Hands-free" and the time (it said "Locked on"). _Getting ready…_ shows while the speech model loads, and a short tick with the word count shows when the words land.
 
