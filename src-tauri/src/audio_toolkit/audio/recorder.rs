@@ -15,7 +15,7 @@ use cpal::{
 use crate::audio_toolkit::{
     audio::{AudioVisualiser, FrameResampler},
     constants,
-    vad::VadFrame,
+    vad::{SmoothedVad, VadFrame},
     VoiceActivityDetector,
 };
 
@@ -64,6 +64,33 @@ type LostCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 /// Kōrero 1.61: how long Stop waits for a voice detector that is still being
 /// made. After that, everything heard is kept.
 const VAD_LATE_LIMIT: Duration = Duration::from_secs(5);
+
+/// Kōrero 1.61: without the voice detector, a 30 ms frame quieter than this
+/// counts as silence. Low, so quiet speech is kept: far-field speech in a room
+/// has median frames of 0.0024 to 0.0029 (meetings, 1.45 B3), and a dictation's
+/// loudest frames are well above that.
+const QUIET_RMS: f32 = 0.003;
+
+/// Hears speech in any frame louder than `QUIET_RMS`. Used, smoothed as the
+/// voice detector is, only when that detector is late or can't be made, so a
+/// silent dictation isn't handed to the speech model as if someone spoke.
+struct LoudEnough;
+
+impl VoiceActivityDetector for LoudEnough {
+    fn push_frame<'a>(&'a mut self, frame: &'a [f32]) -> anyhow::Result<VadFrame<'a>> {
+        let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len().max(1) as f32;
+        Ok(if power.sqrt() >= QUIET_RMS {
+            VadFrame::Speech(frame)
+        } else {
+            VadFrame::Noise
+        })
+    }
+}
+
+fn quiet_gate() -> SmoothedVad {
+    // The same prefill, hangover and onset as the dictation's voice detector.
+    SmoothedVad::new(Box::new(LoudEnough), 15, 15, 2)
+}
 
 /// Kōrero 1.61 (B-160-05): the voice detector, which can arrive after the
 /// microphone has opened. Made while the speech model was loading, it took 8 to
@@ -129,10 +156,12 @@ impl VadSlot {
 }
 
 /// Kōrero 1.61: what a recording keeps of each 30 ms frame. With a voice
-/// detector, the speech; while it is still being made, every frame, held for it.
+/// detector, the speech; while it is still being made, every frame, held for it;
+/// without one, everything louder than silence.
 struct Keeper {
     vad: Option<Arc<VadSlot>>,
     held: Vec<Vec<f32>>,
+    quiet: SmoothedVad,
 }
 
 impl Keeper {
@@ -140,6 +169,7 @@ impl Keeper {
         Self {
             vad,
             held: Vec::new(),
+            quiet: quiet_gate(),
         }
     }
 
@@ -165,15 +195,15 @@ impl Keeper {
             }
             VadState::Unavailable => {
                 for f in self.held.drain(..) {
-                    out.extend_from_slice(&f);
+                    keep(&mut self.quiet, &f, out);
                 }
-                out.extend_from_slice(samples);
+                keep(&mut self.quiet, samples, out);
             }
         }
     }
 
     /// At Stop: what is still held goes through the detector if it arrives
-    /// within `limit`, and is kept whole if it doesn't.
+    /// within `limit`. If it doesn't, everything louder than silence is kept.
     fn settle(&mut self, out: &mut Vec<f32>, limit: Duration) {
         let Some(slot) = &self.vad else { return };
         if self.held.is_empty() {
@@ -181,7 +211,7 @@ impl Keeper {
         }
         if !slot.wait(limit) {
             log::warn!(
-                "The voice detector was not ready {} ms after the dictation stopped; keeping all {} ms heard",
+                "The voice detector was not ready {} ms after the dictation stopped; keeping what was louder than silence in the {} ms heard",
                 limit.as_millis(),
                 held_ms(&self.held)
             );
@@ -195,7 +225,7 @@ impl Keeper {
             }
             VadState::Loading | VadState::Unavailable => {
                 for f in self.held.drain(..) {
-                    out.extend_from_slice(&f);
+                    keep(&mut self.quiet, &f, out);
                 }
             }
         }
@@ -204,6 +234,7 @@ impl Keeper {
     /// A new recording: nothing held, and the detector starts afresh.
     fn reset(&mut self) {
         self.held.clear();
+        self.quiet.reset();
         if let Some(slot) = &self.vad {
             if let VadState::Ready(det) = &mut *slot.lock() {
                 det.reset();
@@ -1032,8 +1063,19 @@ mod late_detector_tests {
         filler.join().unwrap();
     }
 
+    /// All the speech, and no more than the 450 ms lead-in of silence before it.
+    fn assert_speech_kept(out: &[f32]) {
+        let speech = out.iter().filter(|s| **s == SPEECH).count();
+        assert_eq!(speech, 33 * FRAME, "every frame of speech");
+        assert!(
+            out.len() - speech <= 15 * FRAME,
+            "silence: {}",
+            out.len() - speech
+        );
+    }
+
     #[test]
-    fn everything_is_kept_when_the_detector_is_late_or_never_comes() {
+    fn without_the_detector_speech_is_kept_and_silence_is_not() {
         // Still being made when Stop has waited long enough.
         let mut k = Keeper::new(Some(VadSlot::loading()));
         let mut out = Vec::new();
@@ -1041,9 +1083,9 @@ mod late_detector_tests {
             k.frame(&f, &mut out);
         }
         k.settle(&mut out, Duration::from_millis(50));
-        assert_eq!(out.len(), 66 * FRAME);
+        assert_speech_kept(&out);
 
-        // Could not be made: kept as it is heard. Before 1.61 the dictation failed.
+        // Could not be made: judged as it is heard. Before 1.61 the dictation failed.
         let slot = VadSlot::loading();
         slot.fill(None);
         let mut k = Keeper::new(Some(slot));
@@ -1051,7 +1093,34 @@ mod late_detector_tests {
         for f in hush_then_speech() {
             k.frame(&f, &mut out);
         }
-        assert_eq!(out.len(), 66 * FRAME);
+        assert_speech_kept(&out);
+    }
+
+    /// Legion, 24 Dec: three of six silent dictations soon after opening left an
+    /// empty History entry, because all they heard went to the speech model.
+    #[test]
+    fn a_silent_dictation_without_the_detector_keeps_nothing() {
+        let mut k = Keeper::new(Some(VadSlot::loading()));
+        let mut out = Vec::new();
+        // A quiet room: a little noise, and a click of one frame.
+        for (i, f) in frames(100, 0.001).into_iter().enumerate() {
+            let f = if i == 50 { vec![0.2; FRAME] } else { f };
+            k.frame(&f, &mut out);
+        }
+        k.settle(&mut out, Duration::from_millis(10));
+        assert!(out.is_empty(), "kept {} samples", out.len());
+    }
+
+    #[test]
+    fn quiet_speech_is_still_speech() {
+        let slot = VadSlot::loading();
+        slot.fill(None);
+        let mut k = Keeper::new(Some(slot));
+        let mut out = Vec::new();
+        for f in frames(10, 0.004) {
+            k.frame(&f, &mut out);
+        }
+        assert_eq!(out.len(), 10 * FRAME);
     }
 
     #[test]
