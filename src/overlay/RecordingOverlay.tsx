@@ -1,12 +1,13 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Mic, Cpu, Loader2, X, Lock, ClipboardCheck, TriangleAlert, Clock, Undo2 } from "lucide-react";
+import { Mic, Cpu, Loader2, X, Lock, ClipboardCheck, TriangleAlert, Clock, Undo2, Check } from "lucide-react";
 import "./RecordingOverlay.css";
 import { commands } from "@/bindings";
 import i18n, { syncLanguageFromSettings } from "@/i18n";
 import { getLanguageDirection } from "@/lib/utils/rtl";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { barScales, HANDS_FREE_BARS, smoothLevels } from "./pillLevels";
 
 // Kōrero (v1.8.0): added "recording-latched" for double-tap latch mode.
 // In this state the overlay shows the same bars/mic layout as "recording" but
@@ -41,6 +42,8 @@ type OverlayState =
   | "notice-cleanup-late"
   // Kōrero 1.60: cancelled, with ten seconds to change your mind.
   | "notice-cancelled"
+  // Kōrero 1.61: the words are in; a tick and the word count, under a second.
+  | "done"
   // Kōrero 1.59: a dictation that gave no text always says why.
   | keyof typeof PLAIN_NOTICES;
 
@@ -63,24 +66,28 @@ const fmtClock = (sec: number) => {
  * while cleaning up, and short notices when a paste falls back to the
  * clipboard or there is no microphone (with a Fix button).
  *
- * Bar scaleY values (stored in `levels`), unchanged since v1.2.0:
- *   When not recording: 0.15 (CSS default, no JS involvement).
- *   When recording: RAF loop drives continuous updates. Each frame:
- *     - idleScaleY = 0.12 + 0.06 * (0.5 + 0.5 * sin(t*4 + i*0.9))  → 0.12–0.18
- *     - audioScaleY = f(smoothedLevelsRef[i])                          → 0.12–1.0
- *     - displayed   = max(idleScaleY, audioScaleY)
- *   This ensures bars always breathe gently even when the room is silent,
- *   and audio peaks ride on top of the idle wave rather than collapsing to zero.
+ * Bar heights (scaleY), unchanged since v1.2.0 and now in ./pillLevels.ts:
+ * the RAF loop draws max(idle wave, sound) each frame, so the bars breathe
+ * gently in a silent room and the sound rides on top. Kōrero 1.61: drawn
+ * straight onto the bar elements, and only once the microphone is live.
  */
 const RecordingOverlay: React.FC = () => {
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
   const [state, setState] = useState<OverlayState>("recording");
-  // Kōrero (v1.2.0): `levels` now stores final scaleY values (0.12–1.0) rather
-  // than raw audio levels. The RAF loop computes and writes these; the bar JSX
-  // reads them directly without an additional formula.
-  const [levels, setLevels] = useState<number[]>(Array(9).fill(0.15));
+  // Kōrero 1.61: the RAF loop writes each bar's height straight onto its
+  // element (scaleY 0.12–1.0), instead of a React render 60 times a second.
+  const barsRef = useRef<HTMLDivElement | null>(null);
   const smoothedLevelsRef = useRef<number[]>(Array(16).fill(0));
+  // Kōrero 1.61 (B-160-01): the microphone is sending sound for this dictation.
+  // Until then the pill says "Starting…" rather than showing bars, so it never
+  // looks as if it is listening before it is.
+  const [live, setLive] = useState(false);
+  const liveRef = useRef(false);
+  // Kōrero 1.61: the speech model is still loading, so "Getting ready…".
+  const [modelLoading, setModelLoading] = useState(false);
+  // Kōrero 1.61: how many words went in, for the tick.
+  const [words, setWords] = useState(0);
   const animFrameRef = useRef<number | null>(null);
   const animStartRef = useRef<number | null>(null);
   const direction = getLanguageDirection(i18n.language);
@@ -124,10 +131,13 @@ const RecordingOverlay: React.FC = () => {
         listen("show-overlay", async (event) => {
           const next = event.payload as OverlayState;
           // A new dictation starts the clock; going hands-free keeps it.
-          if (next === "recording" && (!visibleRef.current || !isRecordingState(stateRef.current))) {
+          const fresh =
+            (next === "recording" && (!visibleRef.current || !isRecordingState(stateRef.current))) ||
+            (next === "recording-latched" && startedAtRef.current === null);
+          if (fresh) {
             startedAtRef.current = Date.now();
-          } else if (next === "recording-latched" && startedAtRef.current === null) {
-            startedAtRef.current = Date.now();
+            liveRef.current = false;
+            setLive(false);
           }
           stateRef.current = next;
           visibleRef.current = true;
@@ -144,22 +154,36 @@ const RecordingOverlay: React.FC = () => {
           // Windows says "Microphone (BRIO)": the part in brackets tells them apart.
           setMicName(/\((.+)\)\s*$/.exec(event.payload)?.[1] ?? event.payload);
         }),
+        // Kōrero 1.61: sent just before "transcribing".
+        listen<boolean>("overlay-model-loading", (event) => {
+          setModelLoading(event.payload === true);
+        }),
+        listen<{ event_type?: string }>("model-state-changed", (event) => {
+          const kind = event.payload?.event_type;
+          if (kind === "loading_completed" || kind === "loading_failed") setModelLoading(false);
+        }),
+        listen<number>("overlay-words", (event) => {
+          setWords(Number(event.payload) || 0);
+        }),
         listen("hide-overlay", () => {
           setMicName(null);
+          setModelLoading(false);
+          liveRef.current = false;
+          setLive(false);
           visibleRef.current = false;
           startedAtRef.current = null;
           setIsVisible(false);
         }),
-        // mic-level handler no longer calls setLevels (v1.2.0): the RAF loop
-        // owns all setLevels calls so the idle wave and audio levels merge in
-        // one place. Here we only update the smoothed ref.
+        // The RAF loop draws the bars, so the idle wave and the sound merge in
+        // one place. Here we only update the smoothed levels. Kōrero 1.61: the
+        // backend sends these only while recording, so the first one means the
+        // microphone is working for this dictation.
         listen<number[]>("mic-level", (event) => {
-          const newLevels = event.payload as number[];
-          const smoothed = smoothedLevelsRef.current.map((prev, i) => {
-            const target = newLevels[i] || 0;
-            return prev * 0.65 + target * 0.35;
-          });
-          smoothedLevelsRef.current = smoothed;
+          smoothedLevelsRef.current = smoothLevels(smoothedLevelsRef.current, event.payload ?? []);
+          if (!liveRef.current && isRecordingState(stateRef.current)) {
+            liveRef.current = true;
+            setLive(true);
+          }
         }),
       ]);
       if (cancelled) {
@@ -193,20 +217,19 @@ const RecordingOverlay: React.FC = () => {
     setIsVisible(false);
   };
 
-  // ── RAF idle animation loop ─────────────────────────────────────────────────
-  // Active only while recording AND visible. Drives a gentle staggered sine
-  // wave across all 9 bars as a minimum floor, ensuring bars are never flat.
-  // Audio levels from smoothedLevelsRef ride on top via Math.max().
+  // ── RAF animation loop ──────────────────────────────────────────────────────
+  // Active only while recording, visible and live. Drives a gentle staggered
+  // sine wave across the bars as a minimum floor; the sound rides on top.
+  // Kōrero 1.61: it runs hands-free too (five bars beside the clock), and
+  // writes each bar's transform directly rather than through React state.
   useEffect(() => {
-    // Kōrero 1.42: hands-free shows a clock instead of bars, so the loop
-    // runs for "recording" only (it was also active for "recording-latched").
-    if (state !== "recording" || !isVisible) {
+    if (!isRecordingState(state) || !isVisible || !live) {
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
         animFrameRef.current = null;
       }
-      // Reset smoothed levels so next recording session starts clean
-      smoothedLevelsRef.current = Array(16).fill(0);
+      // Reset smoothed levels so the next recording starts clean
+      if (!isRecordingState(state) || !isVisible) smoothedLevelsRef.current = Array(16).fill(0);
       return;
     }
 
@@ -215,23 +238,16 @@ const RecordingOverlay: React.FC = () => {
     const tick = (now: number) => {
       if (animStartRef.current === null) animStartRef.current = now;
       const t = (now - animStartRef.current) / 1000; // elapsed seconds
-
-      const smoothed = smoothedLevelsRef.current;
-      const merged = Array.from({ length: 9 }, (_, i) => {
-        // Idle wave: 0.12–0.18 range, staggered per bar (phase offset 0.9 rad)
-        const idleScaleY = 0.12 + 0.06 * (0.5 + 0.5 * Math.sin(t * 4.0 + i * 0.9));
-        // Audio path: same formula as before, maps 0–1 audio level → 0.12–1.0 scaleY
-        const audioLevel = smoothed[i] || 0;
-        // Kōrero (v1.2.0 fix): no constant floor offset — maps 0→0, 1→1 with
-        // gamma 0.7 for perceptual loudness curve. The old formula had a built-in
-        // floor of 0.20 ((4+0)/20), which exceeded the idle wave ceiling of 0.18
-        // and suppressed the breathing animation entirely at silence.
-        const audioScaleY = Math.min(1, Math.pow(audioLevel, 0.7));
-        // Merge: audio peak always wins; idle floor keeps bars breathing at silence
-        return Math.max(idleScaleY, audioScaleY);
-      });
-
-      setLevels(merged);
+      const scales = barScales(smoothedLevelsRef.current, t);
+      const bars = barsRef.current?.children;
+      if (bars) {
+        for (let k = 0; k < bars.length; k++) {
+          const el = bars[k] as HTMLElement;
+          const v = scales[Number(el.dataset.i)] ?? 0.15;
+          el.style.transform = `scaleY(${v.toFixed(3)})`;
+          el.style.opacity = String(Math.max(0.4, Math.min(1, v * 1.6)));
+        }
+      }
       animFrameRef.current = requestAnimationFrame(tick);
     };
 
@@ -243,7 +259,7 @@ const RecordingOverlay: React.FC = () => {
         animFrameRef.current = null;
       }
     };
-  }, [state, isVisible]);
+  }, [state, isVisible, live]);
 
   // ── Render ──────────────────────────────────────────────────────────────────
   // Kōrero 1.42: three cells, as since v1.3.0 (left | middle | right), with
@@ -252,8 +268,11 @@ const RecordingOverlay: React.FC = () => {
   // contract; nothing here may make the pill wider than its 280px max.
   //
   //   recording          mic        | bars + NZ badge           | cancel
-  //   recording-latched  lock       | "Locked on · 3:12"        | Stop, cancel
+  //   recording-latched  lock       | bars + "Hands-free · 3:12" | Stop, cancel
+  //     (1.61: both say "Starting…" until the microphone sends its first sound)
   //   transcribing       —          | icon + "Transcribing…"    | —
+  //     (1.61: "Getting ready…" while the speech model is still loading)
+  //   done (1.61)        tick       | "42 words", under a second | —
   //   processing         —          | icon + "Cleaning up · X"  | —
   //   notice-paste-…     clipboard  | "Couldn't paste · copied" | —
   //   notice-no-mic      warning    | "No microphone found"     | Fix
@@ -272,7 +291,7 @@ const RecordingOverlay: React.FC = () => {
       dir={direction}
       className={`korero-overlay ${isVisible ? "fade-in" : ""}`}
       data-state={state}
-      role={notice ? "status" : undefined}
+      role={notice || state === "done" ? "status" : undefined}
     >
       <div className="overlay-left">
         {state === "recording" && (
@@ -284,6 +303,7 @@ const RecordingOverlay: React.FC = () => {
         {state === "recording-latched" && (
           <Lock className="state-icon lock-icon" size={15} strokeWidth={2.2} aria-hidden="true" />
         )}
+        {state === "done" && <Check className="state-icon done-icon" size={15} strokeWidth={2.6} aria-hidden="true" />}
         {state === "notice-paste-copied" && (
           <ClipboardCheck className="state-icon notice-icon" size={15} strokeWidth={2} aria-hidden="true" />
         )}
@@ -304,19 +324,14 @@ const RecordingOverlay: React.FC = () => {
             {t("overlay.usingMicrophone", { name: micName })}
           </span>
         )}
-        {state === "recording" && !micName && (
+        {isRecordingState(state) && !micName && !live && (
+          <span className="pill-label starting-label">{t("overlay.starting")}</span>
+        )}
+        {state === "recording" && !micName && live && (
           <>
-            <div className="bars-container" aria-label="Recording audio levels">
-              {levels.map((v, i) => (
-                <div
-                  key={i}
-                  className="bar"
-                  style={{
-                    // `v` is a pre-computed scaleY (0.12–1.0) from the RAF loop.
-                    transform: `scaleY(${v.toFixed(3)})`,
-                    opacity: Math.max(0.4, Math.min(1, v * 1.6)),
-                  }}
-                />
+            <div className="bars-container" ref={barsRef} aria-hidden="true">
+              {Array.from({ length: 9 }, (_, i) => (
+                <div key={i} className="bar" data-i={i} />
               ))}
             </div>
             {nz && (
@@ -326,10 +341,19 @@ const RecordingOverlay: React.FC = () => {
             )}
           </>
         )}
-        {state === "recording-latched" && !micName && (
-          <span className="pill-label">
-            {t("overlay.lockedOn")} · <span className="pill-clock">{fmtClock(elapsed)}</span>
-          </span>
+        {state === "recording-latched" && !micName && live && (
+          <>
+            <div className="bars-container bars-small" ref={barsRef} aria-hidden="true">
+              {HANDS_FREE_BARS.map((i) => (
+                <div key={i} className="bar" data-i={i} />
+              ))}
+            </div>
+            {/* The clock never shrinks; past an hour the word gives way first. */}
+            <span className="pill-label hands-free-label">
+              <span className="hands-free-word">{t("overlay.handsFree")} ·</span>
+              <span className="pill-clock">{fmtClock(elapsed)}</span>
+            </span>
+          </>
         )}
         {(state === "transcribing" || state === "processing") && (
           <div className="overlay-shimmer-group">
@@ -339,7 +363,9 @@ const RecordingOverlay: React.FC = () => {
               <Loader2 className="state-icon spin-icon" size={15} strokeWidth={2.2} />
             )}
             <span className="shimmer-text">
-              {state === "transcribing" ? t("overlay.transcribing") : cleaningLabel}
+              {state === "transcribing"
+                ? t(modelLoading ? "overlay.gettingReady" : "overlay.transcribing")
+                : cleaningLabel}
             </span>
           </div>
         )}
@@ -350,6 +376,7 @@ const RecordingOverlay: React.FC = () => {
           <span className="pill-label notice-label">{t("overlay.cleanupLate")}</span>
         )}
         {state === "notice-cancelled" && <span className="pill-label">{t("overlay.cancelled")}</span>}
+        {state === "done" && <span className="pill-label done-label">{t("overlay.words", { count: words })}</span>}
         {plainNotice(state) && <span className="pill-label notice-label">{t(plainNotice(state)!)}</span>}
       </div>
 

@@ -95,6 +95,38 @@ test("a dictation without its recording keeps its words, and search finds it", a
   await expect(page.getByText("Book the room in Ōtaki")).toBeVisible();
 });
 
+test.describe("History by day", () => {
+  // The dictations' day depends on the time zone; Kōrero's people are in New Zealand.
+  test.use({ timezoneId: "Pacific/Auckland" });
+  test("History shows words first, by day, and opens the player only on Play (1.61)", async ({
+    page,
+  }) => {
+    await installTauriMock(page, [], {
+      get_app_settings: asked,
+      get_history_entries: { entries, has_more: false },
+      get_audio_file_path: "/recordings/handy-2.wav",
+    });
+    await openHistory(page);
+    // Both are from 20 November 2025, so they sit under one dated heading.
+    await expect(
+      page.getByRole("heading", { name: /20 November 2025/ }),
+    ).toHaveCount(1);
+    await expect(
+      page.getByText("Send Mere the agenda for Thursday"),
+    ).toBeVisible();
+    await expect(page.locator("audio")).toHaveCount(0);
+    // Only the dictation that still has its recording can be played.
+    await expect(page.getByTitle("Play the recording")).toHaveCount(1);
+    await page.getByTitle("Play the recording").click();
+    await expect
+      .poll(() => argsOf(page, "get_audio_file_path"))
+      .toEqual({ fileName: "handy-2.wav" });
+    await expect(page.locator("audio")).toHaveCount(1);
+    await page.getByTitle("Close the player").click();
+    await expect(page.locator("audio")).toHaveCount(0);
+  });
+});
+
 const left = { name: "note-1763600000000.wav", at: 1763600000000, seconds: 75 };
 const openNotes = async (page: Page) => {
   await page.goto("/");
@@ -162,6 +194,13 @@ const hold = (page: Page, cmd: string) =>
 const release = (page: Page) =>
   page.evaluate(() => (window as unknown as { release: () => void }).release());
 const editor = (page: Page) => page.locator("textarea").first();
+// 1.61: clean-up is a choice in Dictate's menu.
+const cleanUpNotes = async (page: Page) => {
+  await page.getByRole("button", { name: "Dictation options" }).click();
+  await page
+    .getByRole("menuitemradio", { name: /^Transcribe \+ clean up/ })
+    .click();
+};
 
 test("a note can't be processed while a left-over dictation is on its way in", async ({
   page,
@@ -172,7 +211,7 @@ test("a note can't be processed while a left-over dictation is on its way in", a
   });
   await hold(page, "note_retry_recording");
   await openNotes(page);
-  await page.getByRole("button", { name: "Transcribe + clean up" }).click();
+  await cleanUpNotes(page);
   await editor(page).fill("Old text");
   const process = page.getByRole("button", { name: "Process note" });
   await expect(process).toBeEnabled();
@@ -189,7 +228,7 @@ test("a note is locked while it is processed, and Undo brings it back", async ({
   await installTauriMock(page, [], { note_post_process: "Cleaned" });
   await hold(page, "note_post_process");
   await openNotes(page);
-  await page.getByRole("button", { name: "Transcribe + clean up" }).click();
+  await cleanUpNotes(page);
   await editor(page).fill("Old text");
   await page.getByRole("button", { name: "Process note" }).click();
   await expect(editor(page)).not.toBeEditable();
@@ -197,6 +236,37 @@ test("a note is locked while it is processed, and Undo brings it back", async ({
   await expect(editor(page)).toHaveValue("Cleaned");
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(editor(page)).toHaveValue("Old text");
+});
+
+test("a note's controls fit on one line, with its settings one click away", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 640 });
+  await installTauriMock(page);
+  await openNotes(page);
+  const editorCard = page.getByRole("region", { name: "Note editor" });
+  const bar = await editorCard
+    .getByRole("toolbar", { name: "Note" })
+    .boundingBox();
+  expect(bar?.height).toBeLessThan(48);
+  await expect(
+    editorCard.getByText("Speech model", { exact: true }),
+  ).toHaveCount(0);
+
+  const settings = page.getByRole("button", { name: "Note settings" });
+  await settings.click();
+  const panel = page.getByRole("dialog", { name: "Note settings" });
+  await expect(panel.getByText("Speech model", { exact: true })).toBeVisible();
+  await expect(panel.getByText("AI model", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(settings).toBeFocused();
+
+  // Clean-up is a choice in Dictate's menu, and Dictate says when it is on.
+  await cleanUpNotes(page);
+  await expect(
+    page.getByRole("button", { name: "Dictate + clean up" }),
+  ).toBeVisible();
 });
 
 test("keeping words for a shorter time asks first", async ({ page }) => {
@@ -286,7 +356,48 @@ test.describe("the pill", () => {
     await tell(page, "show-overlay", "recording-latched");
     await expect(page.getByText("Using Realtek Audio")).toBeVisible();
     await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
-    await expect(page.getByText("Locked on")).toBeVisible({ timeout: 8000 });
+    // 1.61: "Hands-free" (it was "Locked on"), once the microphone sends sound.
+    await tell(page, "mic-level", Array(16).fill(0.4));
+    await expect(page.getByText("Hands-free")).toBeVisible({ timeout: 8000 });
+  });
+
+  test("it says Starting until the microphone sends sound (1.61)", async ({
+    page,
+  }) => {
+    await tell(page, "show-overlay", "recording");
+    await expect(page.getByText("Starting")).toBeVisible();
+    await expect(page.locator(".bar")).toHaveCount(0);
+    await tell(page, "mic-level", Array(16).fill(0.4));
+    await expect(page.getByText("Starting")).toBeHidden();
+    await expect(page.locator(".bar")).toHaveCount(9);
+    // Going hands-free keeps the sound level, beside the clock.
+    await tell(page, "show-overlay", "recording-latched");
+    await expect(page.getByText("Hands-free")).toBeVisible();
+    await expect(page.locator(".bar")).toHaveCount(5);
+    // The next dictation starts at Starting again.
+    await tell(page, "hide-overlay", null);
+    await tell(page, "show-overlay", "recording-latched");
+    await expect(page.getByText("Starting")).toBeVisible();
+  });
+
+  test("it says Getting ready while the speech model loads (1.61)", async ({
+    page,
+  }) => {
+    await tell(page, "overlay-model-loading", true);
+    await tell(page, "show-overlay", "transcribing");
+    await expect(page.getByText("Getting ready")).toBeVisible();
+    await tell(page, "model-state-changed", {
+      event_type: "loading_completed",
+    });
+    await expect(page.getByText("Transcribing")).toBeVisible();
+  });
+
+  test("a tick says how many words went in (1.61)", async ({ page }) => {
+    await tell(page, "overlay-words", 42);
+    await tell(page, "show-overlay", "done");
+    await expect(page.getByRole("status")).toHaveText("42 words");
+    await tell(page, "overlay-words", 1);
+    await expect(page.getByRole("status")).toHaveText("1 word");
   });
 
   test("a microphone that didn't start is said, with a Fix", async ({

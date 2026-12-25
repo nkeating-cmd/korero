@@ -4,13 +4,19 @@ The full feature list, grouped by area, with the version each feature arrived in
 
 Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This page lists what Kōrero adds.
 
-## Since the trust release (v1.56–v1.60)
+## Since the trust release (v1.56–v1.61)
 
+- **The first dictation after opening listens at once** (v1.61). The microphone no longer waits for the voice detector, which waits for the speech engine's first set-up (15 seconds or more on Windows); the detector checks what was heard when it is ready. Until then, quiet counts as silence, so a silent dictation leaves nothing in History.
+- **The pill says what it is doing** (v1.61): _Starting…_ until the microphone's first sound, a live sound level beside "Hands-free", _Getting ready…_ while the speech model loads, and a short tick with the word count when the words land.
+- **History by day, words first** (v1.61), under Today, Yesterday and their dates, with a _Play_ button for each dictation's recording.
+- **A note's controls on one line** (v1.61): _Dictate_ (clean-up is in its menu), _Process note_, _Teach a correction_, _Copy_ and _Note settings_.
+- **Advice on Speech models** (v1.61): a pick for everyday English (Cohere Transcribe 2 Nano) and one for te reo Māori (Whisper Turbo), with _Use_ or _Download_ beside each. _Use_ waits for a model that is still loading, and says why if it can't switch.
+- **Lighter** (v1.61). Interface languages other than English, and the Meetings, Audio briefs and Speech models pages, load when first needed; the sound meter runs only while recording.
 - **Undo a cancelled dictation** (v1.60), from the pill or the tray menu, for ten seconds. It is held in memory only and is gone when the next dictation starts.
 - **Words that outlive their recording** (v1.60). History can keep the text for 30 days, 90 days, a year or until you delete it, and you can search all of it. Everything stays on the computer. If Kōrero ever had to set a damaged history aside, that file (`history.db.unreadable-…` in the app's data folder) still holds the old text until you delete it.
 - **Note dictations are kept until they are written out** (v1.60). One that failed waits at the top of Notes.
 - **The pill names a stand-in microphone** (v1.60) when the one you chose isn't connected, and says when a microphone doesn't start.
-- **Quit asks during a meeting** (v1.60), from the tray menu only.
+- **Quit asks during a meeting** (v1.60), from the tray menu only. Since 1.61, _Quit anyway_ finishes the recording files first, so their last seconds are kept.
 - **Dictate while Kōrero is busy** (v1.59). A dictation made while a call is being rebuilt or a file is importing waits its turn and is then pasted. If it was ready late and you have moved to another window, the words are copied for you to paste, and the pill says so.
 - **A microphone that disconnects doesn't lose your words** (v1.59). Kōrero finishes the dictation with what you had already said.
 - **The pill says why a dictation gave no text** (v1.59): it failed and the audio is in History, no speech was heard, the microphone disconnected, or a meeting is being recorded.
@@ -138,8 +144,8 @@ Kōrero is built on [Handy](https://github.com/cjpais/Handy) by CJ Pais. This pa
 
 ## Models & acceleration
 
-- **Default model: Parakeet V3** — CPU-efficient, NZ-accent friendly, with DirectML GPU acceleration on Windows.
-- **Whisper models run on the CPU on Windows.** This build leaves out Whisper's Vulkan GPU support to avoid a build dependency, so the larger Whisper models can be much slower than real time. Use Parakeet for everyday dictation.
+- **Parakeet V3** — CPU-efficient, NZ-accent friendly, with DirectML GPU acceleration on Windows. Since 1.61, Speech models suggests Cohere Transcribe 2 Nano for everyday English and Whisper Turbo for te reo Māori.
+- **Whisper models run on the CPU on Windows.** This build leaves out Whisper's Vulkan GPU support to avoid a build dependency, so the larger Whisper models can be much slower than real time. Use Parakeet or Transcribe 2 for everyday English.
 
 ## Build & distribution
 

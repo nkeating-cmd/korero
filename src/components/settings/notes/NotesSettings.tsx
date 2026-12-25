@@ -1,5 +1,5 @@
 /* eslint-disable i18next/no-literal-string */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Mic,
   Square,
@@ -11,6 +11,8 @@ import {
   Wand2,
   GraduationCap,
   X,
+  ChevronDown,
+  Settings2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { confirmDestructive } from "../../ui/confirmToast";
@@ -71,6 +73,43 @@ const useSecondsSince = (startedAt: number | null): number => {
   return startedAt === null ? 0 : Math.floor((Date.now() - startedAt) / 1000);
 };
 
+/** One choice in the Dictate menu (1.61). */
+const MenuChoice: React.FC<{
+  checked: boolean;
+  disabled?: boolean;
+  onSelect: () => void;
+  sub: string;
+  children: React.ReactNode;
+}> = ({ checked, disabled, onSelect, sub, children }) => (
+  <button
+    type="button"
+    role="menuitemradio"
+    aria-checked={checked}
+    // aria-disabled, so an unavailable choice is still announced (A11Y-03).
+    aria-disabled={disabled || undefined}
+    tabIndex={-1}
+    onClick={disabled ? undefined : onSelect}
+    className={`kx-menu-item gap-2 ${disabled ? "opacity-50 cursor-not-allowed" : ""}`}
+  >
+    <span className="w-4 shrink-0 flex justify-center" aria-hidden="true">
+      {checked && <Check size={14} />}
+    </span>
+    <span className="flex-1 min-w-0 py-1.5 text-left !whitespace-normal">
+      <span className="block">{children}</span>
+      <span className="block text-[11.5px] font-normal text-[var(--kx-ink-2)]">{sub}</span>
+    </span>
+  </button>
+);
+
+/** In a narrow note toolbar, Process note and Copy show their icon alone;
+ *  the words stay for screen readers. */
+const NARROW_LABEL = "sr-only @min-[34rem]:not-sr-only";
+const NARROW_ICON = "@max-[34rem]:!w-9 @max-[34rem]:!px-0";
+
+/** A Dropdown's list is drawn at the end of the page, outside the panel. */
+const inDropdownList = (t: EventTarget | null) =>
+  t instanceof Element && t.closest('[role="listbox"]') !== null;
+
 export const NotesSettings: React.FC = () => {
   const { settings, postProcessModelOptions } = useSettings();
   const ppEnabled = settings?.post_process_enabled ?? false;
@@ -97,6 +136,13 @@ export const NotesSettings: React.FC = () => {
   const corrections = useCorrections();
   const [teachWrong, setTeachWrong] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<Correction[]>([]);
+  // 1.61: the Dictate menu (clean-up on or off) and the Note settings panel.
+  const [menu, setMenu] = useState<null | "dictate" | "settings">(null);
+  const dictateRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const go = useNav((s) => s.go);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Keep the caret so dictated text lands where the cursor was — clicking
@@ -125,6 +171,72 @@ export const NotesSettings: React.FC = () => {
       useNotes.getState().setActive(id);
     }
   }, [navSeq]);
+
+  // Close the open menu on a click elsewhere (a Dropdown's list counts as inside).
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e: MouseEvent) => {
+      const root = menu === "dictate" ? dictateRef.current : settingsRef.current;
+      if (root?.contains(e.target as Node) || inDropdownList(e.target)) return;
+      setMenu(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [menu]);
+
+  // Focus the chosen item, or the panel's first control, when one opens.
+  useLayoutEffect(() => {
+    if (menu === "dictate") {
+      const items = Array.from(
+        menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [],
+      );
+      (items.find((b) => b.getAttribute("aria-checked") === "true") ?? items[0])?.focus();
+    } else if (menu === "settings") {
+      panelRef.current
+        ?.querySelector<HTMLElement>("button:not([disabled]), textarea")
+        ?.focus();
+    }
+  }, [menu]);
+
+  const closeMenu = () => {
+    const was = menu;
+    setMenu(null);
+    const root = was === "dictate" ? dictateRef.current : settingsRef.current;
+    root?.querySelector<HTMLButtonElement>("[aria-haspopup]")?.focus();
+  };
+
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [],
+    );
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    const to = (n: number) => {
+      e.preventDefault();
+      items[(n + items.length) % items.length]?.focus();
+    };
+    if (e.key === "ArrowDown") to(i + 1);
+    else if (e.key === "ArrowUp") to(i - 1);
+    else if (e.key === "Home") to(0);
+    else if (e.key === "End") to(items.length - 1);
+    else if (e.key === "Escape") {
+      e.preventDefault();
+      closeMenu();
+    } else if (e.key === "Tab") setMenu(null);
+  };
+
+  const onPanelKey = (e: React.KeyboardEvent) => {
+    // Escape in an open Dropdown closes only its list.
+    const t = e.target as HTMLElement;
+    if (e.key !== "Escape" || e.defaultPrevented || inDropdownList(t)) return;
+    if (t.getAttribute("aria-expanded") === "true") return;
+    e.preventDefault();
+    closeMenu();
+  };
+
+  const chooseCleanup = (on: boolean) => {
+    setPostProcess(on);
+    closeMenu();
+  };
 
   useEffect(() => {
     commands
@@ -392,78 +504,248 @@ export const NotesSettings: React.FC = () => {
         </nav>
 
         <section aria-label="Note editor" className="kx-card flex-1 min-w-0 p-4 flex flex-col gap-3">
-          <label htmlFor="note-title" className="kx-sr-only">
-            Note title
-          </label>
-          <input
-            id="note-title"
-            value={activeNote.title}
-            onChange={(e) =>
-              useNotes.getState().patchNote(activeNote.id, { title: e.target.value })
-            }
-            placeholder="Note title"
-            className="w-full bg-transparent kx-title placeholder:text-[var(--kx-ink-2)] focus:outline-none"
-          />
+          <div className="flex items-baseline gap-3">
+            <label htmlFor="note-title" className="kx-sr-only">
+              Note title
+            </label>
+            <input
+              id="note-title"
+              value={activeNote.title}
+              onChange={(e) =>
+                useNotes.getState().patchNote(activeNote.id, { title: e.target.value })
+              }
+              placeholder="Note title"
+              className="flex-1 min-w-0 bg-transparent kx-title placeholder:text-[var(--kx-ink-2)] focus:outline-none"
+            />
+            <span className="kx-meta kx-mono shrink-0">
+              {wordCount} {wordCount === 1 ? "word" : "words"}
+            </span>
+          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant={recording ? "danger" : "primary"}
-              onClick={toggleDictation}
-              disabled={finishing || dictation === "starting" || dictatingElsewhere || !!processing || retrying !== null}
+          {/* 1.61: one line. Clean-up is Dictate's menu; the speech model, prompt
+              and AI model are in Note settings, so the note starts right below. */}
+          <div role="toolbar" aria-label="Note" className="@container flex flex-wrap items-center gap-2">
+            <div
+              ref={dictateRef}
+              onKeyDown={menu === "dictate" ? onMenuKey : undefined}
+              className="relative flex"
             >
-              {finishing ? (
-                <>
-                  <Loader2 size={15} className="animate-spin" />
-                  {cleanupActive ? "Transcribing + cleaning…" : "Transcribing…"}
-                </>
-              ) : recording ? (
-                <>
-                  <Square size={13} fill="currentColor" /> Stop ·{" "}
-                  <span className="kx-mono">{fmtClock(elapsed)}</span>
-                </>
-              ) : (
-                <>
-                  <Mic size={15} /> Dictate
-                </>
+              <Button
+                variant={recording ? "danger" : "primary"}
+                onClick={toggleDictation}
+                disabled={finishing || dictation === "starting" || dictatingElsewhere || !!processing || retrying !== null}
+                className={!recording && !finishing ? "rounded-r-none" : ""}
+              >
+                {finishing ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin" />
+                    {cleanupActive ? "Transcribing + cleaning…" : "Transcribing…"}
+                  </>
+                ) : recording ? (
+                  <>
+                    <Square size={13} fill="currentColor" /> Stop ·{" "}
+                    <span className="kx-mono">{fmtClock(elapsed)}</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic size={15} /> {cleanupActive ? "Dictate + clean up" : "Dictate"}
+                  </>
+                )}
+              </Button>
+              {!recording && !finishing && (
+                <button
+                  type="button"
+                  aria-label="Dictation options"
+                  aria-haspopup="menu"
+                  aria-expanded={menu === "dictate"}
+                  title="Transcribe only, or clean up the note too"
+                  onClick={() => setMenu(menu === "dictate" ? null : "dictate")}
+                  className="kx-btn kx-btn-primary rounded-l-none !px-2 border-l border-l-white/25"
+                >
+                  <ChevronDown size={15} />
+                </button>
               )}
-            </Button>
+              {menu === "dictate" && (
+                <div
+                  ref={menuRef}
+                  role="menu"
+                  aria-label="Dictation options"
+                  className="kx-menu absolute left-0 top-[calc(100%+6px)] z-50 w-[260px] !max-h-none"
+                >
+                  <MenuChoice
+                    checked={!postProcess}
+                    onSelect={() => chooseCleanup(false)}
+                    sub="Your words as you said them"
+                  >
+                    Transcribe
+                  </MenuChoice>
+                  <MenuChoice
+                    checked={postProcess}
+                    disabled={!ppEnabled}
+                    onSelect={() => chooseCleanup(true)}
+                    sub={
+                      ppEnabled
+                        ? "Then clean up the whole note"
+                        : "Turn on AI clean-up to use this"
+                    }
+                  >
+                    Transcribe + clean up
+                  </MenuChoice>
+                </div>
+              )}
+            </div>
             {recording && (
               <Button variant="ghost" onClick={() => useNotes.getState().cancelDictation()}>
                 <X size={14} /> Cancel
               </Button>
             )}
 
-            <div role="group" aria-label="Dictation mode" className="flex rounded-[9px] overflow-hidden border border-[var(--kx-control)]">
+            <div className="ml-auto flex items-center gap-2">
+              {ppEnabled && (
+                <Button
+                  variant="secondary"
+                  className={NARROW_ICON}
+                  onClick={() =>
+                    useNotes.getState().processNote({
+                      noteId: activeNote.id,
+                      content: activeNote.content,
+                      prompt: effectivePrompt(),
+                      model: ppModel.trim() ? ppModel.trim() : null,
+                      onSuggest: suggest,
+                    })
+                  }
+                  disabled={!!processing || retrying !== null || finishing || recording || !activeNote.content.trim()}
+                  title="Run the prompt and AI model in Note settings over the whole note (Undo available)"
+                >
+                  {processingHere ? (
+                    <>
+                      <Loader2 size={15} className="animate-spin" />
+                      <span className={NARROW_LABEL}>
+                        Processing… <span className="kx-mono">{processElapsed}s</span>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Wand2 size={15} />
+                      <span className={NARROW_LABEL}>Process note</span>
+                    </>
+                  )}
+                </Button>
+              )}
               <button
                 type="button"
-                aria-pressed={!postProcess}
-                onClick={() => setPostProcess(false)}
-                className={`px-3 min-h-[34px] text-[13px] ${!postProcess ? "bg-[var(--kx-selected)] text-[var(--kx-accent-ink)] font-semibold" : "text-[var(--kx-ink-soft)] hover:bg-white/5"}`}
+                aria-label="Teach a correction"
+                aria-pressed={teachWrong !== null}
+                title="Select a mis-transcribed word in the note, then teach the correction"
+                onClick={() => {
+                  if (teachWrong !== null) return setTeachWrong(null);
+                  const ta = textareaRef.current;
+                  const s = ta?.selectionStart ?? 0;
+                  const e = ta?.selectionEnd ?? 0;
+                  setTeachWrong(activeNote.content.slice(s, e).trim().slice(0, 80));
+                }}
+                className={`kx-btn kx-btn-ghost kx-btn-icon !w-9 !min-h-9 ${teachWrong !== null ? "bg-[var(--kx-selected)]" : ""}`}
               >
-                Transcribe
+                <GraduationCap size={16} />
               </button>
-              <button
-                type="button"
-                aria-pressed={postProcess}
-                onClick={() => setPostProcess(true)}
-                disabled={!ppEnabled}
-                title={
-                  ppEnabled
-                    ? "Transcribe, then clean up the WHOLE note with the selected prompt and model"
-                    : "Turn on AI clean-up to use this"
-                }
-                className={`px-3 min-h-[34px] text-[13px] disabled:opacity-40 disabled:cursor-not-allowed ${postProcess ? "bg-[var(--kx-selected)] text-[var(--kx-accent-ink)] font-semibold" : "text-[var(--kx-ink-soft)] hover:bg-white/5"}`}
+              <Button
+                variant="secondary"
+                className={NARROW_ICON}
+                onClick={copyNote}
+                disabled={!activeNote.content.trim()}
               >
-                Transcribe + clean up
-              </button>
-            </div>
-
-            <div className="ml-auto flex items-center gap-3">
-              <span className="kx-meta kx-mono">{wordCount} words</span>
-              <Button variant="secondary" onClick={copyNote} disabled={!activeNote.content.trim()}>
                 {justCopied ? <Check size={15} /> : <Copy size={15} />}
-                {justCopied ? "Copied" : "Copy"}
+                <span className={NARROW_LABEL}>{justCopied ? "Copied" : "Copy"}</span>
               </Button>
+              <div
+                ref={settingsRef}
+                onKeyDown={menu === "settings" ? onPanelKey : undefined}
+                className="relative"
+              >
+                <button
+                  type="button"
+                  aria-label="Note settings"
+                  aria-haspopup="dialog"
+                  aria-expanded={menu === "settings"}
+                  title="Speech model, prompt and AI model for notes"
+                  onClick={() => setMenu(menu === "settings" ? null : "settings")}
+                  className={`kx-btn kx-btn-ghost kx-btn-icon !w-9 !min-h-9 ${menu === "settings" ? "bg-[var(--kx-raised-2)]" : ""}`}
+                >
+                  <Settings2 size={16} />
+                </button>
+                {menu === "settings" && (
+                  <div
+                    ref={panelRef}
+                    role="dialog"
+                    aria-label="Note settings"
+                    className="kx-menu absolute right-0 top-[calc(100%+6px)] z-50 w-[320px] !max-h-none !overflow-visible !p-3 flex flex-col gap-3"
+                  >
+                    <div className="kx-field">
+                      <span className="kx-overline">Speech model</span>
+                      <Dropdown
+                        className="w-full"
+                        options={modelOptions}
+                        selectedValue={currentModel}
+                        onSelect={changeModel}
+                        disabled={!models || models.length === 0 || recording}
+                      />
+                    </div>
+                    {ppEnabled ? (
+                      <>
+                        <div className="kx-field">
+                          <span className="kx-overline">Prompt</span>
+                          <Dropdown
+                            className="w-full"
+                            options={promptOptions}
+                            selectedValue={promptId}
+                            onSelect={setPromptId}
+                            disabled={!!processing}
+                          />
+                        </div>
+                        {promptId === "custom" && (
+                          <>
+                            <label htmlFor="note-prompt" className="kx-sr-only">
+                              Custom processing prompt
+                            </label>
+                            <textarea
+                              id="note-prompt"
+                              value={customPrompt}
+                              onChange={(e) => setCustomPrompt(e.target.value)}
+                              rows={3}
+                              placeholder="e.g. 'Rewrite this note as a client-ready email, NZ English.' Leave empty for a standard clean-up."
+                              className="kx-input"
+                            />
+                          </>
+                        )}
+                        <div className="kx-field">
+                          <span className="kx-overline">AI model</span>
+                          <Dropdown
+                            className="w-full"
+                            options={ppModelOptions}
+                            selectedValue={ppModel}
+                            onSelect={setPpModel}
+                            disabled={!!processing}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <p className="kx-meta">
+                        Turn on AI clean-up to choose a prompt and AI model for notes.{" "}
+                        <button
+                          type="button"
+                          className="kx-accent-ink underline underline-offset-2"
+                          onClick={() => {
+                            setMenu(null);
+                            go("postprocessing");
+                          }}
+                        >
+                          AI clean-up settings
+                        </button>
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -477,103 +759,7 @@ export const NotesSettings: React.FC = () => {
               Clean-up needs AI clean-up turned on. Until then, notes are transcribed only.
             </p>
           )}
-
-          {/* 1.42 polish: labelled fields that wrap as whole columns, instead of
-              labels and dropdowns wrapping onto separate lines. */}
-          <div className="kx-fields">
-            <div className="kx-field">
-              <span className="kx-overline">Speech model</span>
-              <Dropdown
-                className="w-full"
-                options={modelOptions}
-                selectedValue={currentModel}
-                onSelect={changeModel}
-                disabled={!models || models.length === 0 || recording}
-              />
-            </div>
-            {ppEnabled && (
-              <>
-                <div className="kx-field">
-                  <span className="kx-overline">Prompt</span>
-                  <Dropdown
-                    className="w-full"
-                    options={promptOptions}
-                    selectedValue={promptId}
-                    onSelect={setPromptId}
-                    disabled={!!processing}
-                  />
-                </div>
-                <div className="kx-field">
-                  <span className="kx-overline">AI model</span>
-                  <Dropdown
-                    className="w-full"
-                    options={ppModelOptions}
-                    selectedValue={ppModel}
-                    onSelect={setPpModel}
-                    disabled={!!processing}
-                  />
-                </div>
-                <div className="kx-field items-start">
-                  <Button
-                    variant="secondary"
-                    onClick={() =>
-                      useNotes.getState().processNote({
-                        noteId: activeNote.id,
-                        content: activeNote.content,
-                        prompt: effectivePrompt(),
-                        model: ppModel.trim() ? ppModel.trim() : null,
-                        onSuggest: suggest,
-                      })
-                    }
-                    disabled={!!processing || retrying !== null || finishing || recording || !activeNote.content.trim()}
-                    title="Run the selected prompt and AI model over the whole note (Undo available)"
-                  >
-                    {processingHere ? (
-                      <>
-                        <Loader2 size={15} className="animate-spin" /> Processing…{" "}
-                        <span className="kx-mono">{processElapsed}s</span>
-                      </>
-                    ) : (
-                      <>
-                        <Wand2 size={15} /> Process note
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </>
-            )}
-          </div>
-          {ppEnabled && promptId === "custom" && (
-            <>
-              <label htmlFor="note-prompt" className="kx-sr-only">
-                Custom processing prompt
-              </label>
-              <textarea
-                id="note-prompt"
-                value={customPrompt}
-                onChange={(e) => setCustomPrompt(e.target.value)}
-                rows={2}
-                placeholder="Custom processing prompt — e.g. 'Rewrite this note as a client-ready email, NZ English.' Leave empty for a standard clean-up."
-                className="kx-input"
-              />
-            </>
-          )}
-
-          {teachWrong === null ? (
-            <button
-              type="button"
-              onClick={() => {
-                const ta = textareaRef.current;
-                const s = ta?.selectionStart ?? 0;
-                const e = ta?.selectionEnd ?? 0;
-                setTeachWrong(activeNote.content.slice(s, e).trim().slice(0, 80));
-              }}
-              className="kx-btn kx-btn-quiet kx-btn-sm self-start"
-              title="Select a mis-transcribed word in the note first, then click to teach the correction"
-            >
-              <GraduationCap size={14} /> Teach a correction
-            </button>
-          ) : (
+          {teachWrong !== null && (
             <AddCorrectionInline initialWrong={teachWrong} onDone={() => setTeachWrong(null)} />
           )}
 

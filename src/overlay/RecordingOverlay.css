@@ -867,3 +867,55 @@ body {
   .transcribe-icon { animation: none; opacity: 1; }
   .shimmer-text { -webkit-text-fill-color: var(--kx-pill-ink-soft); }
 }
+
+/* Kōrero 1.61: "Starting…" until the microphone sends its first sound. */
+.starting-label {
+  color: var(--kx-pill-ink-soft);
+  animation: kx-icon-breathe 1.6s ease-in-out infinite;
+}
+
+/* Kōrero 1.61: hands-free shows five shorter bars beside the clock. */
+.bars-small {
+  gap: 2px;
+  height: 16px;
+  margin-inline-end: 8px;
+  flex-shrink: 0;
+}
+.bars-small .bar {
+  height: 14px;
+}
+.hands-free-label {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.hands-free-word {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hands-free-label .pill-clock {
+  flex-shrink: 0;
+}
+/* The amber bars of v1.8 predate the 1.42 palette, where hands-free is blue. */
+.korero-overlay[data-state="recording-latched"] .bar {
+  background: var(--kx-pill-accent);
+  box-shadow: none;
+}
+
+/* Kōrero 1.61: the words are in. A green tick and the word count. */
+.korero-overlay[data-state="done"] {
+  border-color: rgba(48, 209, 88, 0.35);
+  animation: none;
+}
+.done-icon {
+  color: var(--kx-pill-ok);
+}
+.done-label {
+  color: #ffffff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .starting-label { animation: none; }
+}

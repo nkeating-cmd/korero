@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { toast } from "sonner";
 import {
   ChevronDown,
   Globe,
@@ -14,6 +15,7 @@ import { useModelStore } from "@/stores/modelStore";
 import { LANGUAGES } from "@/lib/constants/languages.ts";
 import type { ModelInfo } from "@/bindings";
 import { VoiceModels } from "./VoiceModels";
+import { ModelAdvice } from "./ModelAdvice";
 
 // check if model supports a language based on its supported_languages list
 const modelSupportsLanguage = (model: ModelInfo, langCode: string): boolean => {
@@ -118,7 +120,17 @@ export const ModelsSettings: React.FC = () => {
   const handleModelSelect = async (modelId: string) => {
     setSwitchingModelId(modelId);
     try {
-      await selectModel(modelId);
+      // Kōrero 1.61: a model still loading is waited for, up to a minute. If
+      // the switch fails, say so: it used to do nothing, silently.
+      if (!(await selectModel(modelId))) {
+        const modelName =
+          models.find((m: ModelInfo) => m.id === modelId)?.name ?? modelId;
+        const error = (useModelStore.getState().error ?? "").replace(
+          /^Failed to switch to model: /,
+          "",
+        );
+        toast.error(t("settings.models.useFailed", { modelName, error }));
+      }
     } finally {
       setSwitchingModelId(null);
     }
@@ -230,23 +242,14 @@ export const ModelsSettings: React.FC = () => {
         <h2 className="text-sm font-semibold text-text">Speech-to-text</h2>
       </div>
 
-      {/* v1.22.0 (AC1): help pick the right model for language + speed/accuracy. */}
-      <div className="rounded-xl border border-glass-border bg-glass-surface-thin p-3.5 text-sm leading-relaxed text-text-muted">
-        <p className="mb-1.5 font-medium text-text">Choosing a model</p>
-        <p>
-          <span className="font-medium text-text">Parakeet V3</span> (the default)
-          is the fastest, and among the most accurate for English and European
-          languages — but it has no te reo Māori support at all, and it cannot
-          use your custom words while it listens. For{" "}
-          <span className="font-medium text-text">te reo Māori</span> or other
-          languages, choose a <span className="font-medium text-text">Whisper</span>{" "}
-          model (Large or Turbo): they cover 99 languages and apply your custom
-          words at the moment of transcription, so macrons and names come out
-          right first time instead of being repaired afterwards.
-          Larger models are more accurate but slower — pick the smallest that
-          reads your speech correctly.
-        </p>
-      </div>
+      {/* 1.61 (B4): advice from the models offered, with the one in use. */}
+      <ModelAdvice
+        models={models}
+        currentModel={currentModel}
+        status={getModelStatus}
+        onUse={handleModelSelect}
+        onDownload={handleModelDownload}
+      />
       {filteredModels.length > 0 ? (
         <div className="space-y-6">
           {/* Downloaded Models Section — header always visible so filter stays accessible */}
