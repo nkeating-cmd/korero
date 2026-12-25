@@ -1,19 +1,19 @@
 # Testing Kōrero
 
-Written for 1.46.0 and updated for 1.60.0 (23 December 2026). It says what is tested, by what, where the
+Written for 1.46.0 and updated for 1.61.0 (25 December 2026). It says what is tested, by what, where the
 gaps are, and what a release must pass. Update it when a layer changes.
 
 ## The layers
 
-| Layer                    | What it proves                                                                                                                                    | Where                                                                    | Runs                                                                                                                                               | Size now              |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| Rust unit tests          | Pure logic: merging a rebuilt call into the live transcript, caller numbering, timing checks, key storage decisions, notes splitting, corrections | `src-tauri/src/**` (`#[cfg(test)]`)                                      | CI on every PR (Windows), `cargo test --lib` on the build laptop                                                                                   | 548 tests on Windows  |
-| Frontend unit tests      | Pure logic in TypeScript: speaker labels, paragraph grouping, auto-notes choice, what happens after Stop, search, model fit                       | `unit-tests/*.test.ts`                                                   | CI on every PR with the lint (since 1.59), and the release gates on the build laptop; `bun run test:unit`                                          | 252 tests in 25 files |
-| Start-up check           | The real app opens on Windows, finishes starting and stays open for 30 seconds, with its own empty data folder                                    | `ci.yml`, "The app starts and stays open"                                | CI on every PR (since 1.60)                                                                                                                        | 1 check               |
-| Browser acceptance check | What the meeting screens show and which backend command a button calls, in a real browser against a stand-in backend                              | `tests/*.spec.ts`, `tests/support/tauriMock.ts`                          | `bun run test:playwright`; the Playwright workflow runs it on PRs that touch `src/`, `tests/` or `unit-tests/` (switched back on 12 November 2026) | 50 tests in 9 files   |
-| Real-recording checks    | Speech lost by the live loudness gate; caller separation on real call audio                                                                       | `diarise.rs` ignored tests (`KORERO_CALLS_DIR`, `KORERO_DIARISE_MODELS`) | By hand on the build laptop. Reports numbers only; recordings never leave it                                                                       | 5 calls measured      |
-| Release gates            | Type check, lint, licences and advisories (`cargo deny`), secrets (`gitleaks`), signed build, installer hash, update manifest                     | `gates.ps1`, release kit                                                 | Every release                                                                                                                                      | n/a                   |
-| Installed-app check      | The signed build installs over the previous one, keeps its data files byte for byte, starts, and logs no errors                                   | `install.ps1` and the app log                                            | Every release                                                                                                                                      | n/a                   |
+| Layer                    | What it proves                                                                                                                                    | Where                                                                    | Runs                                                                                                                                               | Size now                |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| Rust unit tests          | Pure logic: merging a rebuilt call into the live transcript, caller numbering, timing checks, key storage decisions, notes splitting, corrections | `src-tauri/src/**` (`#[cfg(test)]`)                                      | CI on every PR (Windows), `cargo test --lib` on the build laptop                                                                                   | 581 tests (Linux, 1.61) |
+| Frontend unit tests      | Pure logic in TypeScript: speaker labels, paragraph grouping, auto-notes choice, what happens after Stop, search, model fit                       | `unit-tests/*.test.ts`                                                   | CI on every PR with the lint (since 1.59), and the release gates on the build laptop; `bun run test:unit`                                          | 263 tests in 28 files   |
+| Start-up check           | The real app opens on Windows, finishes starting and stays open for 30 seconds, with its own empty data folder                                    | `ci.yml`, "The app starts and stays open"                                | CI on every PR (since 1.60)                                                                                                                        | 1 check                 |
+| Browser acceptance check | What the meeting screens show and which backend command a button calls, in a real browser against a stand-in backend                              | `tests/*.spec.ts`, `tests/support/tauriMock.ts`                          | `bun run test:playwright`; the Playwright workflow runs it on PRs that touch `src/`, `tests/` or `unit-tests/` (switched back on 12 November 2026) | 69 tests in 11 files    |
+| Real-recording checks    | Speech lost by the live loudness gate; caller separation on real call audio                                                                       | `diarise.rs` ignored tests (`KORERO_CALLS_DIR`, `KORERO_DIARISE_MODELS`) | By hand on the build laptop. Reports numbers only; recordings never leave it                                                                       | 5 calls measured        |
+| Release gates            | Type check, lint, licences and advisories (`cargo deny`), secrets (`gitleaks`), signed build, installer hash, update manifest                     | `gates.ps1`, release kit                                                 | Every release                                                                                                                                      | n/a                     |
+| Installed-app check      | The signed build installs over the previous one, keeps its data files byte for byte, starts, and logs no errors                                   | `install.ps1` and the app log                                            | Every release                                                                                                                                      | n/a                     |
 
 ## What the browser check covers
 
@@ -82,8 +82,10 @@ Running it where Playwright's pinned Chromium is not installed:
 1. **A real call, end to end, in the app.** Recording, the rebuild after Stop and the
    automatic notes are joined only by unit tests of each part. Before a release that
    changes them: record one two-person call on the build laptop and read the result.
-   Last done for 1.59.0 (22 December 2026) with a one-minute synthetic call: transcript
-   2 s after Stop, notes from a local model after 27 s.
+   Last done for 1.61.0 (25 December 2026) with a one-minute synthetic call: every line
+   on the right side, transcript about 1 s after Stop, notes from a local model after
+   about 25 s. The notes missed one action and the transcript had one extra "Yes."
+   (B-161-04).
 2. **`meeting_call_transcript` as a whole.** Its parts are tested; the command needs
    the speech and speaker models, which CI does not have. Next step: an ignored Rust
    test that runs it over two short synthetic WAVs when the models are present.
@@ -93,8 +95,12 @@ Running it where Playwright's pinned Chromium is not installed:
    serve audio, so the browser check shows its error state only.
 5. **Recording, tray, global shortcuts, paste, updater.** Windows-only, by hand.
    For 1.59.0, live: the microphone switched off in Windows mid-dictation (always-on
-   microphone off and on) and a dictation during a long import. Never tested live: a
-   pulled USB cable, sleep during a meeting, _Follow default_ with a real change.
+   microphone off and on) and a dictation during a long import. For 1.61.0, live:
+   dictations straight after opening (listening 0.1 s after the key), silent dictations,
+   quiet speech 20 and 30 dB down, steady room noise at -50 to -40 dBFS (with the voice
+   detector and with it held back), a note with clean-up through Ollama, and _Quit
+   anyway_ during a meeting (both files complete). Never tested live: a pulled USB cable,
+   sleep during a meeting, _Follow default_ with a real change.
 6. **Settings, Notes, Dictation history, Ask and onboarding screens** have no browser
    check yet. Add one spec per screen when it next changes, reusing `tauriMock.ts`.
 7. **Accessibility.** No automated check. Add axe to the browser check, one page per screen.
